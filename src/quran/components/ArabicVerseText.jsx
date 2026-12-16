@@ -177,11 +177,11 @@ const ArabicVerseText = React.memo(({
                     title={isBlurred ? 'Kelimeyi açmak için dokun' : (!inline && wbwTooltipEnabled && !isPlaying ? 'Kelime manasını gör' : undefined)}
                     className={`${
                         isBlurred
-                            ? 'blur-[6px] opacity-60 hover:blur-[3px] select-none cursor-pointer rounded px-0.5 transition-all duration-150'
+                            ? 'blur-[6px] opacity-60 hover:blur-[3px] select-none cursor-pointer rounded px-0.5 -mx-0.5 transition-all duration-150'
                             : isHighlighted
-                                ? 'bg-emerald-200/90 dark:bg-emerald-700/65 text-emerald-950 dark:text-white rounded px-1 -mx-0.5 transition-colors duration-100'
+                                ? 'bg-emerald-200/90 dark:bg-emerald-700/65 text-emerald-950 dark:text-white rounded px-1 -mx-1 transition-colors duration-100'
                                 : isWbwSelected
-                                    ? 'bg-amber-200/80 dark:bg-amber-800/60 text-amber-950 dark:text-amber-100 rounded px-1 -mx-0.5 cursor-pointer transition-colors duration-100'
+                                    ? 'bg-amber-200/80 dark:bg-amber-800/60 text-amber-950 dark:text-amber-100 rounded px-1 -mx-1 cursor-pointer transition-colors duration-100'
                                     : isInteractive
                                         ? 'hover:bg-emerald-100/70 dark:hover:bg-emerald-900/40 rounded cursor-pointer transition-colors duration-100'
                                         : ''

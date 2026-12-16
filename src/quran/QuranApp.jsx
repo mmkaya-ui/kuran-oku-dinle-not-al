@@ -60,14 +60,18 @@ const BulkSelectionBar = ({ onOpenModal }) => {
 };
 
 // Isolated Toast Overlay so showing/dismissing toasts NEVER re-renders AppContainer or AyahCards!
-const ToastOverlay = () => {
+const ToastOverlay = ({ mobileHeaderHidden }) => {
     const { toastMessage, toastAction, dismissToast } = useQuranToast();
     if (!toastMessage) return null;
     return (
         <div
             role="status"
             aria-live="polite"
-            className="pointer-events-none absolute top-3 left-1/2 -translate-x-1/2 z-[150] bg-gray-900/95 dark:bg-emerald-900/95 text-white px-4 py-2 rounded-full shadow-lg text-xs sm:text-sm flex items-center gap-2.5 animate-bounce-in border border-gray-700 dark:border-emerald-700 backdrop-blur-sm max-w-[92%]"
+            className={`pointer-events-none absolute left-1/2 -translate-x-1/2 z-[150] bg-gray-900/95 dark:bg-emerald-900/95 text-white px-4 py-2 rounded-full shadow-lg text-xs sm:text-sm flex items-center gap-2.5 animate-bounce-in border border-gray-700 dark:border-emerald-700 backdrop-blur-sm max-w-[92%] transition-[top] duration-200 ${
+                mobileHeaderHidden
+                    ? 'top-[calc(env(safe-area-inset-top)+0.75rem)] md:top-3'
+                    : 'top-[calc(var(--quran-header-h,148px)+0.75rem)] md:top-3'
+            }`}
         >
             <i className="fa-solid fa-circle-check text-emerald-400 shrink-0"></i>
             <span className="truncate">{toastMessage}</span>
@@ -156,6 +160,7 @@ const AppContainer = () => {
                 Date.now() + graceMs
             );
         }
+        return resolved;
     }, [isHeaderPinned]);
 
     useEffect(() => registerMobileHeaderHandler(setMobileHeaderHidden), [setMobileHeaderHidden]);
@@ -667,8 +672,8 @@ const AppContainer = () => {
                     />
                     <PlayerBar />
 
-                    {/* Toast anchored INSIDE content area (mathematically ALWAYS below sticky header — zero header overlap!) */}
-                    <ToastOverlay />
+                    {/* Toast anchored INSIDE content area (mathematically ALWAYS below sticky/absolute mobile header!) */}
+                    <ToastOverlay mobileHeaderHidden={mobileHeaderHidden} />
                 </div>
             </div>
 

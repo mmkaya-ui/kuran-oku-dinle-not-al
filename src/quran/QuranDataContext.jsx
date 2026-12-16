@@ -283,7 +283,7 @@ export const QuranDataProvider = ({ children }) => {
             let attempts = 0;
             const restoreScroll = () => {
                 if (cancelled || jumpTargetRef.current || jumpScrollTimersRef.current.size > 0) return;
-                scrollMainTo(savedScroll, { behavior: 'auto' });
+                scrollMainTo(savedScroll, { behavior: 'auto', guardMs: 450 });
                 if (Math.abs(mainScroll.scrollTop - savedScroll) <= 2) return;
                 if (attempts++ < 40) timerId = setTimeout(restoreScroll, 40);
             };

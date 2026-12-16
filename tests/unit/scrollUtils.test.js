@@ -1,7 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import {
     computeAyahScrollTarget,
-    computeWordFollowScrollTarget
+    computeWordFollowScrollTarget,
+    markUserManualScroll,
+    isUserManualScrollRecent,
+    clearUserManualScroll
 } from '../../src/quran/scrollUtils.js';
 
 describe('scrollUtils — viewport-aware ayah & word scroll math', () => {
@@ -105,7 +108,22 @@ describe('scrollUtils — viewport-aware ayah & word scroll math', () => {
         expect(result).toBeNull();
     });
 
-    it('scrolls long ayah forward into upper ~22% of visible band when highlighted word reaches PlayerBar', () => {
+    it('does not scroll prematurely when active word stays above unobstructed bottom', () => {
+        // Container [0, 650], bottomInset 160 -> safeBottom = 490; word bottom = 488 stays visible
+        const target = computeWordFollowScrollTarget({
+            containerScrollTop: 400,
+            containerHeight: 650,
+            scrollHeight: 4000,
+            wordTopInViewport: 445,
+            wordBottomInViewport: 488,
+            containerTopInViewport: 0,
+            topInset: 16,
+            bottomInset: 160
+        });
+        expect(target).toBeNull();
+    });
+
+    it('scrolls long ayah forward into upper ~15% of visible band when highlighted word overflows bottom', () => {
         // Container viewport [0, 650], bottomInset 160 -> safeBottom = 490; word sits at [510, 550] behind PlayerBar!
         const target = computeWordFollowScrollTarget({
             containerScrollTop: 400,
@@ -122,7 +140,7 @@ describe('scrollUtils — viewport-aware ayah & word scroll math', () => {
         // After scrolling to `target`, new word viewport top = 510 - (target - 400)
         const newWordTop = 510 - (target - 400);
         expect(newWordTop).toBeGreaterThanOrEqual(16);
-        expect(newWordTop).toBeLessThanOrEqual(140);
+        expect(newWordTop).toBeLessThanOrEqual(105);
     });
 
     it('does not pull user back upward by default when user scrolled down to read meal', () => {
@@ -155,6 +173,13 @@ describe('scrollUtils — viewport-aware ayah & word scroll math', () => {
         expect(target).toBeLessThan(900);
         const newWordTop = -40 + (900 - target);
         expect(newWordTop).toBeGreaterThanOrEqual(16);
-        expect(newWordTop).toBeLessThanOrEqual(140);
+        expect(newWordTop).toBeLessThanOrEqual(105);
+    });
+
+    it('clears recent manual-scroll suppression immediately when clearUserManualScroll runs', () => {
+        markUserManualScroll(2500);
+        expect(isUserManualScrollRecent()).toBe(true);
+        clearUserManualScroll();
+        expect(isUserManualScrollRecent()).toBe(false);
     });
 });

@@ -1241,8 +1241,13 @@ test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
                     };
                 }
                 if (sNum === 2 && i === 2) {
-                    // Ayah 3 (index 2): 240 words spanning 35000ms..83000ms (200ms per word)
-                    const segs = Array.from({ length: 240 }, (__, wi) => [wi + 1, 35000 + wi * 200, 35000 + (wi + 1) * 200]);
+                    // Ayah 3 (index 2): 240 words spanning 35000ms..83000ms (word #12 widened to 1500ms for deterministic E2E polling; #190 stays at 72800..73000ms)
+                    const segs = Array.from({ length: 240 }, (__, wi) => {
+                        if (wi < 11) return [wi + 1, 35000 + wi * 100, 35000 + (wi + 1) * 100];
+                        if (wi === 11) return [12, 36100, 37600];
+                        if (wi < 15) return [wi + 1, 37600 + (wi - 12) * 130, 37600 + (wi - 11) * 130];
+                        return [wi + 1, 35000 + wi * 200, 35000 + (wi + 1) * 200];
+                    });
                     return { verse_key: '2:3', timestamp_from: 35000, timestamp_to: 83000, segments: segs };
                 }
                 const fromMs = 83000 + (i - 3) * 1000;
@@ -1346,7 +1351,7 @@ test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
             firstMealBottomOk: true
         });
 
-        // 3. Advance to long Bakara 3 (240 Arabic words) -> settle top alignment -> advance audio to word #190 (72.9s) -> #main-scroll follows word!
+        // 3. Advance to long Bakara 3 (240 Arabic words) -> settle top alignment -> verify visible early word does NOT scroll prematurely, then overflowing word #190 scrolls smoothly into upper reading band!
         await player.getByRole('button', { name: 'Sonraki ayet' }).click();
         await expect(player).toContainText('Bakara 3/286 Ayet');
         await expect.poll(() => page.evaluate(() => {
@@ -1354,6 +1359,34 @@ test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
             const cardTop = document.getElementById('ayah-10')?.getBoundingClientRect().top ?? 9999;
             return cardTop >= mainRect.top - 2 && cardTop <= mainRect.top + 60;
         }), { timeout: 5000 }).toBe(true);
+
+        // Wait past scrollToAyahElement programmatic guard (~950-1200ms) so word #12 checks real geometry instead of guard lock
+        await page.waitForTimeout(1250);
+        const earlyWordBefore = await page.evaluate(() => {
+            const ms = document.getElementById('main-scroll');
+            const playerRect = document.querySelector('[role="region"][aria-label="Ses çalar"]').getBoundingClientRect();
+            const w12 = document.querySelector('#ayah-10 [data-word-index="12"]').getBoundingClientRect();
+            return {
+                scrollTop: ms.scrollTop,
+                wordBottom: w12.bottom,
+                playerTop: playerRect.top
+            };
+        });
+        expect(earlyWordBefore.wordBottom).toBeLessThan(earlyWordBefore.playerTop);
+
+        // Seek to clearly visible word #12 (36100ms..37600ms -> 36.3s) -> must highlight WITHOUT premature scroll
+        await page.evaluate(async () => {
+            const audio = document.querySelector('body > audio');
+            for (let i = 0; i < 60 && (audio.readyState < 1 || audio.seeking); i++) {
+                await new Promise(r => setTimeout(r, 50));
+            }
+            audio.currentTime = 36.3;
+            audio.dispatchEvent(new Event('timeupdate'));
+        });
+        await expect(page.locator('#ayah-10 [data-word-index="12"]')).toHaveAttribute('data-word-active', 'true', { timeout: 5000 });
+        await page.waitForTimeout(250);
+        const earlyScrollAfter = await page.evaluate(() => document.getElementById('main-scroll').scrollTop);
+        expect(Math.abs(earlyScrollAfter - earlyWordBefore.scrollTop)).toBeLessThanOrEqual(2);
 
         const wordPosBefore = await page.evaluate(() => {
             const ms = document.getElementById('main-scroll');
@@ -1367,7 +1400,7 @@ test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
         });
         expect(wordPosBefore.wordBottom).toBeGreaterThan(wordPosBefore.playerTop);
 
-        // Seek audio directly to word #190 (35000 + 189 * 200 = 72800ms -> 72.9s)
+        // Seek audio directly to overflowing word #190 (35000 + 189 * 200 = 72800ms -> 72.9s)
         await page.evaluate(async () => {
             const audio = document.querySelector('body > audio');
             for (let i = 0; i < 60 && (audio.readyState < 1 || audio.seeking); i++) {
@@ -1385,7 +1418,7 @@ test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
             const mainRect = document.getElementById('main-scroll').getBoundingClientRect();
             const playerRect = document.querySelector('[role="region"][aria-label="Ses çalar"]').getBoundingClientRect();
             const w190 = document.querySelector('#ayah-10 [data-word-index="190"]').getBoundingClientRect();
-            return w190.top >= mainRect.top - 2 && w190.bottom <= playerRect.top + 2;
+            return w190.top >= mainRect.top - 2 && w190.top <= mainRect.top + 180 && w190.bottom <= playerRect.top + 2;
         }), { timeout: 5000 }).toBe(true);
 
         await player.getByRole('button', { name: 'Çaları kapat' }).click();

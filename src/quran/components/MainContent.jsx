@@ -87,6 +87,17 @@ const MainContent = ({ onOpenMobileSidebar, mobileHeaderHidden = false, setMobil
         setShowMobileSelect(!mobileHeaderHidden);
     }, [mobileHeaderHidden]);
 
+    // Sync scroll tracking baselines whenever switching tabs or surahs so restored scrollTop never triggers a false header collapse
+    useEffect(() => {
+        const mainScroll = document.getElementById('main-scroll');
+        if (!mainScroll) return;
+        const y = Math.max(0, mainScroll.scrollTop || 0);
+        lastScrollY.current = y;
+        anchorYRef.current = y;
+        prevMaxScrollRef.current = Math.max(0, mainScroll.scrollHeight - mainScroll.clientHeight);
+        lastDirRef.current = 0;
+    }, [viewMode, activeSurah?.number]);
+
     useEffect(() => {
         const mainScroll = document.getElementById('main-scroll');
         if (!mainScroll) return;
