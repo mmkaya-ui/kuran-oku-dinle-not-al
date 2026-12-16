@@ -296,7 +296,17 @@ export function scrollActiveWordIntoView(wordEl, { behavior = 'smooth' } = {}) {
     const container = document.getElementById('main-scroll');
     if (!container) return false;
 
-    const wordRect = wordEl.getBoundingClientRect();
+    const rects = typeof wordEl.getClientRects === 'function'
+        ? Array.from(wordEl.getClientRects()).filter(r => r.width > 0 || r.height > 0)
+        : [];
+    const wordRect = rects.length > 0
+        ? {
+            top: rects[0].top,
+            bottom: rects[rects.length - 1].bottom,
+            width: rects[0].width,
+            height: rects[rects.length - 1].height
+        }
+        : wordEl.getBoundingClientRect();
     if (wordRect.height <= 0 && wordRect.width <= 0) return false;
 
     const currentBand = measureUnobstructedBand(container, { assumingHeaderHidden: false });
