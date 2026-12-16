@@ -12,9 +12,27 @@
 }
 
 html {
+    color-scheme: only light;
     background-color: #047857;
     scroll-behavior: smooth;
     /* Pull-to-refresh enabled by default on both Android and iOS */
+}
+
+html[data-ui-scale="sm"] {
+    font-size: 92%;
+}
+
+html[data-ui-scale="lg"] {
+    font-size: 112%;
+}
+
+html[data-ui-scale="xl"] {
+    font-size: 125%;
+}
+
+html.dark {
+    color-scheme: dark;
+    background-color: #064e3b;
 }
 
 body {
@@ -31,6 +49,366 @@ body {
     color: #e2e8f0;
 }
 
+/* Eye-friendly Editorial Sepia / Mushaf Paper Theme (Warm Parchment + Walnut + Botanical Emerald) */
+html.sepia {
+    filter: none !important;
+    --tw-sepia: initial !important;
+    background-color: #3d2e1e;
+    --scroll-thumb: #c4b293;
+}
+
+html.sepia body,
+html.sepia #quran-root {
+    background-color: #ede4d1 !important;
+    color: #261d13 !important;
+}
+
+/* Header: Deep Classic Walnut Leather with Crisp Cream Typography */
+html.sepia header {
+    background-color: #3d2e1e !important;
+    border-color: #2b2014 !important;
+    color: #faf5ea !important;
+}
+
+html.sepia header .bg-emerald-600,
+html.sepia header .bg-emerald-700 {
+    background-color: #56412b !important;
+    color: #faf5ea !important;
+    border-color: #705538 !important;
+}
+
+html.sepia header .bg-emerald-600:hover,
+html.sepia header .bg-emerald-700:hover {
+    background-color: #684f35 !important;
+}
+
+html.sepia header .border-emerald-500,
+html.sepia header .border-emerald-500\/30 {
+    border-color: #705538 !important;
+}
+
+html.sepia header .bg-emerald-800 {
+    background-color: #2e2216 !important;
+    color: #faf5ea !important;
+}
+
+html.sepia header .text-emerald-100,
+html.sepia header .text-emerald-200 {
+    color: #e6d9c2 !important;
+}
+
+html.sepia header .text-emerald-100:hover {
+    background-color: #523e29 !important;
+}
+
+html.sepia header .bg-white,
+html.sepia header .text-emerald-800 {
+    background-color: #faf6ec !important;
+    color: #3d2e1e !important;
+}
+
+html.sepia header input {
+    background-color: #fdfbf5 !important;
+    color: #261d13 !important;
+    border: 1px solid #cabaa0 !important;
+}
+
+html.sepia header input::placeholder {
+    color: #8a7860 !important;
+}
+
+/* Elevated Surfaces: Crisp Cream Paper floating above Parchment Canvas */
+html.sepia aside,
+html.sepia section,
+html.sepia article,
+html.sepia .bg-white,
+html.sepia [role="region"][aria-label="Ses çalar"] {
+    background-color: #faf6ec !important;
+    border-color: #d9ccb4 !important;
+    color: #261d13;
+}
+
+html.sepia aside {
+    border-right-color: #d6c7ad !important;
+}
+
+html.sepia article,
+html.sepia section,
+html.sepia #main-scroll .rounded-xl.shadow-sm {
+    box-shadow: 0 1px 3px rgba(58, 42, 20, 0.08), 0 1px 2px rgba(58, 42, 20, 0.04) !important;
+}
+
+/* Recessed / Nested Surfaces: Distinct Warm Sand (Ayah Header Strip, Secondary Meals, Transliteration, Week Content) */
+html.sepia .bg-slate-50,
+html.sepia .bg-gray-50,
+html.sepia .bg-slate-100,
+html.sepia .bg-gray-100 {
+    background-color: #f2e9d8 !important;
+    border-color: #dfd2ba !important;
+    color: #261d13;
+}
+
+/* Keep main scroll canvas darker than elevated cards (must override .bg-slate-100) */
+html.sepia #main-scroll {
+    background-color: #ede4d1 !important;
+    color: #261d13 !important;
+}
+
+/* Neutral Pill & Icon Buttons (Share, Bookmark, Note, Dinle, Surah Numbers) */
+html.sepia .bg-slate-200,
+html.sepia .bg-gray-200 {
+    background-color: #e7dcc4 !important;
+    color: #3f3121 !important;
+}
+
+html.sepia .bg-slate-200:hover,
+html.sepia .bg-gray-200:hover {
+    background-color: #dcd0b4 !important;
+}
+
+/* Dignified Botanical Emerald Accents (Outside Header) */
+html.sepia main .bg-emerald-600,
+html.sepia main .bg-emerald-700,
+html.sepia aside .bg-emerald-600,
+html.sepia aside .bg-emerald-700,
+html.sepia [role="region"][aria-label="Ses çalar"] .bg-emerald-600,
+html.sepia [role="dialog"] .bg-emerald-600,
+html.sepia .bg-emerald-800:not(header *) {
+    background-color: #1f6b52 !important;
+    color: #faf6ec !important;
+}
+
+html.sepia main .bg-emerald-600:hover,
+html.sepia aside .bg-emerald-600:hover,
+html.sepia [role="region"][aria-label="Ses çalar"] .bg-emerald-600:hover {
+    background-color: #175440 !important;
+}
+
+html.sepia .bg-emerald-50,
+html.sepia .bg-emerald-50\/50,
+html.sepia .bg-emerald-50\/70,
+html.sepia .bg-emerald-50\/80,
+html.sepia .bg-emerald-50\/90,
+html.sepia .bg-teal-50\/80 {
+    background-color: #e6efe8 !important;
+    border-color: #bfd4c4 !important;
+}
+
+html.sepia .bg-emerald-100 {
+    background-color: #d9e8dd !important;
+    border-color: #b1cbb8 !important;
+}
+
+html.sepia .text-emerald-600,
+html.sepia .text-emerald-700,
+html.sepia .text-emerald-800,
+html.sepia .text-teal-700,
+html.sepia .text-teal-800 {
+    color: #185a44 !important;
+}
+
+html.sepia .border-emerald-100,
+html.sepia .border-emerald-200,
+html.sepia .border-emerald-300 {
+    border-color: #bcd2c2 !important;
+}
+
+html.sepia .border-emerald-500 {
+    border-color: #1f6b52 !important;
+}
+
+/* Warm Honey-Amber Accents (Notes, Lesson Ribbon, Scope Chips, Active Play) */
+html.sepia .bg-amber-50,
+html.sepia .bg-amber-50\/40,
+html.sepia .bg-amber-50\/50,
+html.sepia .bg-amber-50\/80,
+html.sepia .bg-amber-50\/90,
+html.sepia .bg-amber-100 {
+    background-color: #f4e8cd !important;
+    border-color: #dcc38f !important;
+}
+
+html.sepia .text-amber-700,
+html.sepia .text-amber-800,
+html.sepia .text-amber-900 {
+    color: #7c4f12 !important;
+}
+
+html.sepia [data-testid="quran-ui-scale-menu"] {
+    background-color: #faf6ec !important;
+    border-color: #dfd2ba !important;
+    color: #261d13 !important;
+}
+
+html.sepia [data-testid="quran-ui-scale-menu"] [role="menuitemradio"]:hover {
+    background-color: #f0e7d5 !important;
+}
+
+/* Warm Crisp Typography & Borders */
+html.sepia .text-slate-900,
+html.sepia .text-gray-900,
+html.sepia .text-slate-800,
+html.sepia .text-gray-800 {
+    color: #261d13 !important;
+}
+
+html.sepia .text-slate-700,
+html.sepia .text-gray-700 {
+    color: #3a2d1f !important;
+}
+
+html.sepia .text-slate-600,
+html.sepia .text-slate-500,
+html.sepia .text-gray-600,
+html.sepia .text-gray-500 {
+    color: #5e4c38 !important;
+}
+
+html.sepia .text-slate-400,
+html.sepia .text-gray-400 {
+    color: #85725b !important;
+}
+
+html.sepia .border-slate-100,
+html.sepia .border-slate-200,
+html.sepia .border-gray-100,
+html.sepia .border-gray-200 {
+    border-color: #dfd2ba !important;
+}
+
+html.sepia #main-scroll input,
+html.sepia #main-scroll select,
+html.sepia #main-scroll textarea,
+html.sepia aside input {
+    background-color: #fdfbf5 !important;
+    border-color: #d2c2a6 !important;
+    color: #261d13 !important;
+}
+
+html.sepia mark.search-mark {
+    background-color: #f3d27a !important;
+    color: #261d13 !important;
+}
+
+/* Harmonize Modal & Mobile Drawer Headers + Mushaf Flow Sheet in Sepia Theme */
+html.sepia [role="dialog"] .bg-emerald-700,
+html.sepia [role="dialog"] .bg-emerald-600.rounded-t-2xl {
+    background-color: #3d2e1e !important;
+    color: #faf5ea !important;
+}
+
+html.sepia [role="dialog"] .bg-emerald-700 button:hover,
+html.sepia [role="dialog"] .bg-emerald-600.rounded-t-2xl button:hover {
+    background-color: #56412b !important;
+}
+
+html.sepia section[aria-label="Mushaf Arapça Akışı"] {
+    background-color: #faf6ec !important;
+    border-color: #d9ccb4 !important;
+}
+
+/* Diyanet Kur'an Yolu Tafsir typography (independent of @tailwindcss/typography) */
+.tafsir-prose {
+    font-size: 0.92rem;
+    line-height: 1.75;
+}
+.tafsir-prose p {
+    margin-bottom: 0.75rem;
+}
+.tafsir-prose p:last-child {
+    margin-bottom: 0;
+}
+.tafsir-prose h1,
+.tafsir-prose h2,
+.tafsir-prose h3,
+.tafsir-prose h4 {
+    font-weight: 700;
+    color: #065f46;
+    margin-top: 1rem;
+    margin-bottom: 0.45rem;
+    line-height: 1.4;
+}
+.dark .tafsir-prose h1,
+.dark .tafsir-prose h2,
+.dark .tafsir-prose h3,
+.dark .tafsir-prose h4 {
+    color: #34d399;
+}
+.tafsir-prose blockquote {
+    border-left: 3px solid #10b981;
+    padding-left: 0.85rem;
+    margin: 0.75rem 0;
+    font-style: italic;
+    opacity: 0.92;
+}
+.tafsir-prose ul,
+.tafsir-prose ol {
+    padding-left: 1.25rem;
+    margin-bottom: 0.75rem;
+}
+.tafsir-prose ul { list-style-type: disc; }
+.tafsir-prose ol { list-style-type: decimal; }
+.tafsir-prose strong,
+.tafsir-prose b {
+    font-weight: 700;
+}
+
+/* Clean Multi-Page Print / PDF layout for My Notes (always legible dark ink even from Dark OLED mode!) */
+@media print {
+    html,
+    body {
+        height: auto !important;
+        overflow: visible !important;
+        background: #ffffff !important;
+        color: #111827 !important;
+    }
+
+    #quran-root header,
+    #quran-root aside,
+    #quran-root [role="status"],
+    [data-testid="bulk-selection-bar"],
+    [role="region"][aria-label="Ses çalar"],
+    #sw-update-banner,
+    #ios-install-hint,
+    .no-print {
+        display: none !important;
+    }
+
+    #quran-root,
+    #quran-root > div,
+    #quran-root > div > div,
+    #quran-root > div > div > div,
+    #main-scroll {
+        position: static !important;
+        display: block !important;
+        overflow: visible !important;
+        height: auto !important;
+        max-height: none !important;
+        background: #ffffff !important;
+        color: #111827 !important;
+        padding: 0 !important;
+    }
+
+    #quran-root * {
+        color: #111827 !important;
+        border-color: #cbd5e1 !important;
+        box-shadow: none !important;
+    }
+
+    .print-note-card {
+        break-inside: avoid;
+        page-break-inside: avoid;
+        background: #ffffff !important;
+        border: 1px solid #cbd5e1 !important;
+        margin-bottom: 14px !important;
+    }
+}
+
+* {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scroll-thumb) var(--scroll-track);
+}
+
 ::-webkit-scrollbar {
     width: 5px;
 }
@@ -42,6 +420,10 @@ body {
 ::-webkit-scrollbar-thumb {
     background: var(--scroll-thumb);
     border-radius: 10px;
+}
+
+.pb-safe {
+    padding-bottom: max(2rem, env(safe-area-inset-bottom));
 }
 
 /* iOS smooth scrolling fix */
@@ -59,7 +441,7 @@ body {
 }
 
 .fade-in {
-    animation: fadeIn 0.4s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+    animation: fadeIn 0.35s cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 @keyframes fadeIn {
@@ -79,9 +461,12 @@ body {
 }
 
 header {
+    padding-top: env(safe-area-inset-top);
+}
+
+#quran-root header {
     position: -webkit-sticky;
     position: sticky;
     top: 0;
     z-index: 50;
-    padding-top: env(safe-area-inset-top);
 }

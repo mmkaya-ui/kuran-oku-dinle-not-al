@@ -1,0 +1,45 @@
+name: CI — Unit, Build & Multi-OS E2E
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run Vitest unit tests
+        run: npm run test:unit
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Install Playwright browsers (Chromium & WebKit)
+        run: npx playwright install --with-deps chromium webkit
+
+      - name: Run Multi-OS Playwright E2E (5 device profiles)
+        run: npm run test:e2e
+
+      - name: Upload Playwright traces on failure
+        if: failure()
+        uses: actions/upload-artifact@v6
+        with:
+          name: playwright-failure-traces
+          path: test-results/
+          retention-days: 7
+          if-no-files-found: ignore

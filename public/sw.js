@@ -1,11 +1,20 @@
-const CACHE_NAME = 'quran-v28';
-const DYNAMIC_CACHE_NAME = 'quran-app-dynamic-v28';
-const AUDIO_CACHE_NAME = 'quran-audio-v28';
+const CACHE_NAME = 'quran-v3-1';
+const DYNAMIC_CACHE_NAME = 'quran-app-dynamic-v3-1';
+const FONTS_CDN_CACHE_NAME = 'quran-fonts-cdn-v1';
+const TAFSIR_CACHE_NAME = 'quran-tafsir-v1';
+const WBW_CACHE_NAME = 'quran-wbw-v1';
+const AUDIO_CACHE_NAME = 'quran-audio-v2';
 
-const MAX_AUDIO_ENTRIES = 500;   // ~40MB limit for audio files
-const MAX_API_ENTRIES   = 100;   // API responses limit
+const MAX_API_ENTRIES = 400;
+let apiCacheWriteCount = 0;
 
-// FIFO Cache Eviction - deletes oldest entries when limit exceeded
+const AUDIO_ORIGINS = new Set([
+    'https://download.quranicaudio.com',
+    'https://verses.quran.com',
+    'https://mirrors.quranicaudio.com',
+    'https://cdn.islamic.network'
+]);
+
 async function trimCache(cacheName, maxEntries) {
     try {
         const cache = await caches.open(cacheName);
@@ -21,56 +30,92 @@ async function trimCache(cacheName, maxEntries) {
     }
 }
 
-// Handles iOS Safari/WebKit Range requests by serving sliced buffer from cache
-async function handleRangeRequest(request, cacheName) {
+function isPoisonedHtmlForAsset(requestUrl, response) {
+    const ct = (response.headers.get('content-type') || '').toLowerCase();
+    if (!ct.includes('text/html')) return false;
+    const pathname = new URL(requestUrl).pathname.toLowerCase();
+    return pathname.endsWith('.js') || pathname.endsWith('.mjs') || pathname.endsWith('.css') || pathname.endsWith('.json') || pathname.endsWith('.woff2');
+}
+
+// Handles iOS Safari/WebKit Range requests using Blob.slice() (avoids copying 50MB MP3 into JS heap!)
+async function serveCachedRange(cachedResponse, request) {
+    const rangeHeader = request.headers.get('range');
+    if (!rangeHeader) return cachedResponse;
+
+    const blob = await cachedResponse.blob();
+    const totalLength = blob.size;
+    if (totalLength === 0) return cachedResponse;
+
+    const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader.trim());
+    if (!match || (match[1] === '' && match[2] === '')) {
+        return new Response('', {
+            status: 416,
+            statusText: 'Range Not Satisfiable',
+            headers: { 'Content-Range': `bytes */${totalLength}` }
+        });
+    }
+
+    let start;
+    let end;
+    if (match[1] === '') {
+        // Suffix range: bytes=-500
+        const suffixLen = parseInt(match[2], 10);
+        if (isNaN(suffixLen) || suffixLen <= 0) {
+            return new Response('', { status: 416, headers: { 'Content-Range': `bytes */${totalLength}` } });
+        }
+        start = Math.max(0, totalLength - suffixLen);
+        end = totalLength - 1;
+    } else {
+        start = parseInt(match[1], 10);
+        end = match[2] === '' ? totalLength - 1 : Math.min(totalLength - 1, parseInt(match[2], 10));
+    }
+
+    if (isNaN(start) || isNaN(end) || start >= totalLength || end < start) {
+        return new Response('', {
+            status: 416,
+            statusText: 'Range Not Satisfiable',
+            headers: { 'Content-Range': `bytes */${totalLength}` }
+        });
+    }
+
+    const chunk = blob.slice(start, end + 1, cachedResponse.headers.get('content-type') || 'audio/mpeg');
+    const headers = new Headers(cachedResponse.headers);
+    headers.set('Content-Range', `bytes ${start}-${end}/${totalLength}`);
+    headers.set('Content-Length', String(chunk.size));
+    headers.set('Accept-Ranges', 'bytes');
+
+    return new Response(chunk, {
+        status: 206,
+        statusText: 'Partial Content',
+        headers
+    });
+}
+
+async function handleAudioRequest(request, cacheName) {
     try {
         const cache = await caches.open(cacheName);
-        let cachedResponse = await cache.match(request);
-        
-        // If not in cache, fetch the FULL resource from network first to cache it safely as a 200 response
-        if (!cachedResponse) {
-            // Use a URL-only key (no Range header) so subsequent cache.match calls always hit
-            const cleanRequest = new Request(request.url, { method: 'GET' });
-            const networkResponse = await fetch(cleanRequest);
-            if (networkResponse.status === 200) {
-                await cache.put(cleanRequest, networkResponse.clone());
-                trimCache(cacheName, MAX_AUDIO_ENTRIES);
-            }
-            cachedResponse = await cache.match(cleanRequest);
+        const cachedResponse = await cache.match(request.url);
+        if (cachedResponse && cachedResponse.status === 200) {
+            return await serveCachedRange(cachedResponse, request);
         }
-
-        if (!cachedResponse) {
-            return new Response('', { status: 404 });
-        }
-
-        const rangeHeader = request.headers.get('range');
-        if (!rangeHeader) {
-            return cachedResponse;
-        }
-
-        const arrayBuffer = await cachedResponse.arrayBuffer();
-        const bytes = /^bytes=(\d+)-(\d+)?$/g.exec(rangeHeader);
-        if (bytes) {
-            const start = parseInt(bytes[1], 10);
-            const end = bytes[2] ? parseInt(bytes[2], 10) : arrayBuffer.byteLength - 1;
-            const chunk = arrayBuffer.slice(start, end + 1);
-
-            const headers = new Headers(cachedResponse.headers);
-            headers.set('Content-Range', `bytes ${start}-${end}/${arrayBuffer.byteLength}`);
-            headers.set('Content-Length', String(chunk.byteLength));
-            headers.set('Accept-Ranges', 'bytes');
-
-            return new Response(chunk, {
-                status: 206,
-                statusText: 'Partial Content',
-                headers: headers
-            });
-        }
-
-        return cachedResponse;
     } catch (err) {
-        console.error('[SW] Range request error:', err);
-        return fetch(request);
+        console.warn('[SW] Audio cache lookup error:', err);
+    }
+    // Always attempt live fetch (Android Doze wake-up can momentarily misreport navigator.onLine)
+    // and retry once on transient Range/socket drops before reporting failure.
+    try {
+        const res = await fetch(request);
+        if (res.ok || res.status === 206 || res.type === 'opaque') return res;
+        return res;
+    } catch (firstErr) {
+        if (!self.navigator.onLine) return new Response('', { status: 404 });
+        await new Promise((r) => setTimeout(r, 350));
+        try {
+            return await fetch(request);
+        } catch (secondErr) {
+            console.error('[SW] Audio request error:', secondErr || firstErr);
+            return new Response('', { status: 503 });
+        }
     }
 }
 
@@ -84,146 +129,200 @@ const STATIC_ASSETS = [
     './icon-512.png',
     './icon-96.png',
     './apple-touch-icon.png'
+    /*__PRECACHE_ASSETS__*/
 ];
 
-// Skip waiting when prompted by update banner
 self.addEventListener('message', (event) => {
     if (event.data && event.data.type === 'SKIP_WAITING') {
         self.skipWaiting();
     }
 });
 
-// Install Event - Precache static assets
 self.addEventListener('install', (event) => {
+    // Wait cleanly for user confirmation ("Yeni sürüm hazır! [Yenile]") when updating an existing SW
     event.waitUntil(
-        caches.open(CACHE_NAME).then((cache) => {
-            console.log('[Service Worker] Precaching App Shell');
-            return cache.addAll(STATIC_ASSETS);
-        }).then(() => self.skipWaiting())
+        caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_ASSETS))
     );
 });
 
-// Activate Event - Clean up old caches but PRESERVE AUDIO_CACHE_NAME
+const PRESERVED_CACHES = new Set([
+    CACHE_NAME,
+    DYNAMIC_CACHE_NAME,
+    FONTS_CDN_CACHE_NAME,
+    TAFSIR_CACHE_NAME,
+    WBW_CACHE_NAME,
+    AUDIO_CACHE_NAME
+]);
+
 self.addEventListener('activate', (event) => {
     event.waitUntil(
-        caches.keys().then((keyList) => {
-            return Promise.all(keyList.map((key) => {
-                if (key !== CACHE_NAME && key !== DYNAMIC_CACHE_NAME && key !== AUDIO_CACHE_NAME) {
-                    console.log('[Service Worker] Removing old cache', key);
-                    return caches.delete(key);
-                }
-            }));
-        }).then(() => self.clients.claim())
+        caches.keys().then((keyList) => Promise.all(keyList.map((key) => {
+            if (!PRESERVED_CACHES.has(key)) {
+                return caches.delete(key);
+            }
+        }))).then(() => self.clients.claim())
     );
 });
 
-// Fetch Event - Handle requests
 self.addEventListener('fetch', (event) => {
+    if (event.request.method !== 'GET') return;
     const url = new URL(event.request.url);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
 
-    // 1. Audio Files (cdn.islamic.network)
-    // Strategy: Bypass the Service Worker when online to let the browser's native engine
-    // stream background/locked-screen audio stably without worker suspension limits.
-    // When offline, serve from cache with robust iOS Safari range support.
-    if (url.origin === 'https://cdn.islamic.network') {
-        if (self.navigator.onLine) {
-            // Let the browser handle the network request natively (completely bypassing SW interception)
-            return;
-        } else {
-            event.respondWith(handleRangeRequest(event.request, AUDIO_CACHE_NAME));
-            return;
+    // 1. Audio Files: Let the browser's native C++ media player stream online MP3s directly
+    //    (NEVER proxy long 30-minute streaming MP3s through a Service Worker FetchEvent, which
+    //    Chromium/Safari kills after 3-5 minutes in background/lockscreen!).
+    //    Only intercept AUDIO_ORIGINS when offline as a CacheStorage 206 Range fallback.
+    if (AUDIO_ORIGINS.has(url.origin)) {
+        if (!self.navigator.onLine) {
+            event.respondWith(handleAudioRequest(event.request, AUDIO_CACHE_NAME));
         }
-    }
-
-    // iOS Safari uses Range requests for other media. Do not intercept unless audio, let browser handle streaming.
-    if (event.request.headers.has('range')) {
-        event.respondWith(fetch(event.request));
         return;
     }
 
-    // 2. API Requests (api.alquran.cloud)
-    // Strategy: Stale-While-Revalidate with background updates
-    if (url.origin === 'https://api.alquran.cloud') {
+    if (event.request.headers.has('range')) {
+        event.respondWith(fetch(event.request).catch(() => new Response('', { status: 503 })));
+        return;
+    }
+
+    // 2. API Requests — Stale-While-Revalidate (skip WBW /verses/by_chapter/ since IndexedDB caches it directly)
+    if (url.origin === 'https://api.alquran.cloud' ||
+        (url.origin === 'https://api.quran.com' && !url.pathname.includes('/verses/by_chapter/')) ||
+        url.origin === 'https://api.acikkuran.com') {
         event.respondWith(
-            caches.match(event.request).then((cachedResponse) => {
+            caches.match(event.request, { ignoreVary: true }).then((cachedResponse) => {
                 const networkFetch = fetch(event.request).then((networkResponse) => {
                     if (networkResponse.status === 200) {
-                        caches.open(DYNAMIC_CACHE_NAME).then(cache => {
-                            cache.put(event.request, networkResponse.clone());
-                            trimCache(DYNAMIC_CACHE_NAME, MAX_API_ENTRIES);
-                        });
+                        const copy = networkResponse.clone();
+                        event.waitUntil(
+                            caches.open(DYNAMIC_CACHE_NAME).then((cache) => {
+                                const putPromise = cache.put(event.request, copy);
+                                if (++apiCacheWriteCount % 15 === 0) {
+                                    return putPromise.then(() => trimCache(DYNAMIC_CACHE_NAME, MAX_API_ENTRIES));
+                                }
+                                return putPromise;
+                            }).catch(() => {})
+                        );
                     }
                     return networkResponse;
-                }).catch(() => {});
+                }).catch(() => cachedResponse || new Response(JSON.stringify({ error: 'offline' }), {
+                    status: 503,
+                    headers: { 'Content-Type': 'application/json' }
+                }));
 
-                return cachedResponse || networkFetch;
-            })
-        );
-        return;
-    }
-
-    // 3. Google Fonts — Cache First
-    if (url.origin === 'https://fonts.googleapis.com' || url.origin === 'https://fonts.gstatic.com') {
-        event.respondWith(
-            caches.match(event.request).then((cachedResponse) => {
-                if (cachedResponse) return cachedResponse;
-                return fetch(event.request).then((networkResponse) => {
-                    return caches.open(DYNAMIC_CACHE_NAME).then((cache) => {
-                        cache.put(event.request, networkResponse.clone());
-                        return networkResponse;
-                    });
-                });
-            })
-        );
-        return;
-    }
-
-    // 4. CDN assets (Tailwind, XLSX, React, Babel, FontAwesome) — Cache First
-    if (url.origin === 'https://cdn.tailwindcss.com' ||
-        url.origin === 'https://cdnjs.cloudflare.com' ||
-        url.origin === 'https://unpkg.com') {
-        event.respondWith(
-            caches.match(event.request).then((cachedResponse) => {
-                if (cachedResponse) return cachedResponse;
-                return fetch(event.request).then((networkResponse) => {
-                    return caches.open(DYNAMIC_CACHE_NAME).then((cache) => {
-                        if (networkResponse.status === 200) {
-                            cache.put(event.request, networkResponse.clone());
-                        }
-                        return networkResponse;
-                    });
-                });
-            })
-        );
-        return;
-    }
-
-    // 5. Google Sheets (ders programı verisi) — Network only, no caching
-    if (url.origin === 'https://docs.google.com') {
-        event.respondWith(fetch(event.request));
-        return;
-    }
-
-    // 6. Static Assets & App Shell — Stale-While-Revalidate + offline fallback
-    event.respondWith(
-        caches.match(event.request).then((cachedResponse) => {
-            const networkFetch = fetch(event.request).then((networkResponse) => {
-                return caches.open(CACHE_NAME).then((cache) => {
-                    if (event.request.method === 'GET' && networkResponse.status === 200) {
-                        cache.put(event.request, networkResponse.clone());
-                    }
-                    return networkResponse;
-                });
-            }).catch(() => {
-                if (cachedResponse) return cachedResponse;
-                // For navigation requests (HTML), serve offline page
-                if (event.request.mode === 'navigate') {
-                    return caches.match('./offline.html');
+                if (cachedResponse) {
+                    event.waitUntil(networkFetch.catch(() => {}));
+                    return cachedResponse;
                 }
-                return new Response('', { status: 503 });
-            });
+                return networkFetch;
+            })
+        );
+        return;
+    }
 
-            return cachedResponse || networkFetch;
+    // 3. Google Fonts & CDN assets (FontAwesome) — Dedicated Preserved Cache First (never evicted by API trim!)
+    if (url.origin === 'https://fonts.googleapis.com' ||
+        url.origin === 'https://fonts.gstatic.com' ||
+        url.origin === 'https://cdnjs.cloudflare.com') {
+        event.respondWith(
+            caches.match(event.request, { ignoreVary: true }).then((cachedResponse) => {
+                if (cachedResponse) return cachedResponse;
+                return fetch(event.request).then((networkResponse) => {
+                    if (networkResponse.status === 200) {
+                        const copy = networkResponse.clone();
+                        event.waitUntil(caches.open(FONTS_CDN_CACHE_NAME).then((cache) => cache.put(event.request, copy)).catch(() => {}));
+                    }
+                    return networkResponse;
+                }).catch(() => new Response('', { status: 503 }));
+            })
+        );
+        return;
+    }
+
+    // 4. Immutable local Diyanet Tafsir & Turkish WBW JSONs — Persistent Dedicated Cache First
+    if (url.origin === self.location.origin && (url.pathname.includes('/data/tafsir/diyanet/') || url.pathname.includes('/data/wbw/tr/'))) {
+        const targetCache = url.pathname.includes('/data/wbw/tr/') ? WBW_CACHE_NAME : TAFSIR_CACHE_NAME;
+        event.respondWith(
+            caches.match(event.request.url, { ignoreVary: true }).then((cachedResponse) => {
+                if (cachedResponse) return cachedResponse;
+                return fetch(event.request).then((networkResponse) => {
+                    if (networkResponse.status === 200 && !networkResponse.redirected && !isPoisonedHtmlForAsset(event.request.url, networkResponse)) {
+                        const copy = networkResponse.clone();
+                        event.waitUntil(caches.open(targetCache).then((cache) => cache.put(event.request.url, copy)).catch(() => {}));
+                    }
+                    return networkResponse;
+                }).catch(() => new Response(JSON.stringify({ error: 'offline' }), {
+                    status: 503,
+                    headers: { 'Content-Type': 'application/json' }
+                }));
+            })
+        );
+        return;
+    }
+
+    // 6. Same-origin Static Assets & App Shell
+    if (url.origin !== self.location.origin) return;
+
+    // 6a. HTML Navigations / index.html — Network First + sequential offline fallback (request -> ./index.html -> ./offline.html)
+    const isHtmlNavigation = event.request.mode === 'navigate'
+        || url.pathname === '/'
+        || url.pathname.endsWith('/index.html');
+    if (isHtmlNavigation) {
+        event.respondWith(
+            fetch(event.request).then((networkResponse) => {
+                if (networkResponse && networkResponse.status === 200) {
+                    const copyA = networkResponse.clone();
+                    const copyB = networkResponse.clone();
+                    event.waitUntil(
+                        caches.open(CACHE_NAME).then((cache) => Promise.all([
+                            cache.put(event.request, copyA),
+                            cache.put('./index.html', copyB)
+                        ])).catch(() => {})
+                    );
+                }
+                return networkResponse;
+            }).catch(() =>
+                caches.match(event.request, { ignoreVary: true })
+                    .then((cached) => cached || caches.match('./index.html', { ignoreVary: true }))
+                    .then((res) => res || caches.match('./offline.html', { ignoreVary: true }))
+            )
+        );
+        return;
+    }
+
+    // 6b. Content-hashed Vite /assets/* bundles — Cache First (immutable hashes; ignoreVary prevents crossorigin/Vary misses!)
+    if (url.pathname.includes('/assets/')) {
+        event.respondWith(
+            caches.match(event.request.url, { ignoreVary: true }).then((cachedResponse) => {
+                if (cachedResponse) return cachedResponse;
+                return fetch(event.request).then((networkResponse) => {
+                    if (networkResponse.status === 200 && !networkResponse.redirected && !isPoisonedHtmlForAsset(event.request.url, networkResponse)) {
+                        const copy = networkResponse.clone();
+                        event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put(event.request.url, copy)).catch(() => {}));
+                    }
+                    return networkResponse;
+                }).catch(() => new Response('', { status: 503 }));
+            })
+        );
+        return;
+    }
+
+    // 6c. Other same-origin static files — Stale-While-Revalidate
+    event.respondWith(
+        caches.match(event.request.url, { ignoreVary: true }).then((cachedResponse) => {
+            const networkFetch = fetch(event.request).then((networkResponse) => {
+                if (networkResponse.status === 200 && !networkResponse.redirected && !isPoisonedHtmlForAsset(event.request.url, networkResponse)) {
+                    const copy = networkResponse.clone();
+                    event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy)).catch(() => {}));
+                }
+                return networkResponse;
+            }).catch(() => cachedResponse || new Response('', { status: 503 }));
+
+            if (cachedResponse) {
+                event.waitUntil(networkFetch.catch(() => {}));
+                return cachedResponse;
+            }
+            return networkFetch;
         })
     );
 });

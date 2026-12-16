@@ -1,14 +1,10 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
-import cssInjectedByJsPlugin from 'vite-plugin-css-injected-by-js';
 
-// Vite config — single-page PWA with React + vanilla schedule
-// Outputs to dist/, deploys to Netlify
+// Vite config — standalone Kuran Talebesi PWA (React + Vite)
+// Outputs to dist/
 export default defineConfig({
-  plugins: [
-    react(),
-    cssInjectedByJsPlugin()
-  ],
+  plugins: [react()],
   base: './',
   build: {
     outDir: 'dist',

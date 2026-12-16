@@ -1,0 +1,36 @@
+PROPRIETARY SOFTWARE LICENSE — ALL RIGHTS RESERVED
+
+Copyright (c) 2025–2026 Mert Mercankaya (mmkaya-ui)
+All rights reserved.
+
+This software, source code, architecture, UI/UX design, documentation, and
+accompanying assets (collectively, the "Software") are the exclusive proprietary
+and confidential property of Mert Mercankaya (mmkaya-ui).
+
+1. NO LICENSE GRANTED
+No license, express or implied, is granted under this repository to copy,
+modify, merge, publish, distribute, sublicense, sell, rent, lease, host, or
+create derivative works from any part of the Software without the prior explicit
+written permission of the copyright holder.
+
+2. RESTRICTIONS
+Without prior written authorization from the copyright holder, you may NOT:
+  (a) Copy, reproduce, or redistribute the Software in whole or in part;
+  (b) Modify, adapt, translate, or create derivative works based on the Software;
+  (c) Use the Software for any commercial, public, or organizational deployment;
+  (d) Remove, obscure, or alter any copyright or proprietary notices.
+
+3. THIRD-PARTY CONTENT & APIS
+Quranic text, audio recitations, translations, and tafsir content accessed at
+runtime remain subject to the respective terms of their originating providers
+(AlQuran Cloud, Quran.com / QuranicAudio, Açık Kur'an, and Diyanet İşleri
+Başkanlığı). Third-party open-source packages listed in package.json remain
+governed by their own respective licenses.
+
+4. NO WARRANTY
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT.
+
+For licensing inquiries or written permission, contact the repository owner via
+https://github.com/mmkaya-ui.

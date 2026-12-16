@@ -5,6 +5,10 @@ export default {
     './src/**/*.{js,jsx,ts,tsx,html}'
   ],
   darkMode: 'class',
+  corePlugins: {
+    // Prevent Tailwind's `.sepia` utility from emitting `filter: sepia(100%)` on `html.sepia`
+    sepia: false
+  },
   theme: {
     extend: {
       fontFamily: {

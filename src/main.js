@@ -1,14 +1,18 @@
 /**
- * App entry point.
- * Vite loads this from <script type="module" src="/src/main.js">.
- * Order matters: schedule app wires up window.toggleQuranView used by Quran routing.
+ * App entry point — Standalone Kuran Talebesi PWA.
+ * Note: ./lib/quranRouter.js initializes on import before QuranApp.jsx mounts React.
  */
 import './styles.css';
+import { initQuranRouter } from './lib/quranRouter.js';
 import { migrateFromLocalStorage } from './lib/storage.js';
-import './quran/QuranApp.jsx';
+import { initWakeLockManager } from './lib/wakeLock.js';
 import { registerServiceWorker } from './sw-register.js';
+import './quran/QuranApp.jsx';
+
+initQuranRouter();
 
 // Run one-time storage migration in the background
 migrateFromLocalStorage().catch(err => console.warn('[main] migration failed', err));
 
+initWakeLockManager();
 registerServiceWorker();

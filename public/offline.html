@@ -3,8 +3,26 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-    <title>Çevrimdışı — Ders Programı</title>
+    <meta name="color-scheme" content="only light">
+    <meta name="darkreader-lock">
+    <title>Çevrimdışı — Kuran Talebesi</title>
+    <script>
+        (function () {
+            try {
+                var t = localStorage.getItem('theme');
+                var isDark = t === 'dark' || (!t && window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+                if (isDark) document.documentElement.classList.add('dark');
+                else if (t === 'sepia') document.documentElement.classList.add('sepia');
+                var cs = document.querySelector('meta[name="color-scheme"]');
+                if (cs) cs.setAttribute('content', isDark ? 'dark' : 'only light');
+                var sc = localStorage.getItem('ui_scale');
+                if (sc === 'sm' || sc === 'lg' || sc === 'xl') document.documentElement.dataset.uiScale = sc;
+            } catch (e) {}
+        })();
+    </script>
     <style>
+        html { color-scheme: only light; }
+        html.dark { color-scheme: dark; }
         * { box-sizing: border-box; margin: 0; padding: 0; }
         body {
             font-family: Inter, system-ui, sans-serif;
@@ -20,37 +38,56 @@
         .card {
             background: #fff;
             border-radius: 20px;
-            padding: 40px 32px;
-            max-width: 360px;
+            padding: 36px 28px;
+            max-width: 380px;
             width: 100%;
             text-align: center;
             box-shadow: 0 8px 32px rgba(0,0,0,0.1);
         }
-        .icon {
-            font-size: 48px;
-            margin-bottom: 16px;
-        }
-        h1 { font-size: 22px; font-weight: 700; margin-bottom: 8px; color: #111827; }
-        p  { font-size: 14px; color: #6b7280; line-height: 1.6; margin-bottom: 24px; }
-        button {
+        .icon { font-size: 48px; margin-bottom: 16px; }
+        h1 { font-size: 21px; font-weight: 700; margin-bottom: 8px; color: #111827; }
+        p  { font-size: 14px; color: #6b7280; line-height: 1.6; margin-bottom: 22px; }
+        .actions { display: flex; flex-direction: column; gap: 10px; }
+        .btn {
+            display: inline-block;
+            text-decoration: none;
             background: #047857;
             color: #fff;
             border: none;
             border-radius: 99px;
-            padding: 12px 28px;
+            padding: 12px 24px;
             font-size: 14px;
             font-weight: 600;
             cursor: pointer;
         }
-        button:active { opacity: 0.8; }
+        .btn-secondary {
+            background: #ecfdf5;
+            color: #065f46;
+            border: 1px solid #a7f3d0;
+        }
+        .btn:active { opacity: 0.85; }
+        html.dark body { background: #000; color: #e2e8f0; }
+        html.dark .card { background: #0a0a0a; border: 1px solid #262626; box-shadow: 0 8px 32px rgba(0,0,0,0.6); }
+        html.dark h1 { color: #f8fafc; }
+        html.dark p { color: #94a3b8; }
+        html.dark .btn-secondary { background: #064e3b; color: #d1fae5; border-color: #047857; }
+        html.sepia body { background: #f4ecd8; color: #261d13; }
+        html.sepia .card { background: #faf6ec; border: 1px solid #dfd2ba; }
+        html.sepia h1 { color: #261d13; }
+        html.sepia p { color: #5c4b37; }
+        html.sepia .btn { background: #1f6b52; }
+        html.sepia .btn-secondary { background: #e6efe8; color: #185a44; border-color: #bfd4c4; }
     </style>
 </head>
 <body>
     <div class="card">
         <div class="icon">📵</div>
         <h1>İnternet bağlantısı yok</h1>
-        <p>Uygulamayı kullanmak için internet bağlantısı gerekiyor. Bağlandıktan sonra tekrar deneyin.</p>
-        <button onclick="window.location.reload()">Tekrar Dene</button>
+        <p>Çevrimdışı indirdiğiniz surelere, meallere ve tefsirlere Kuran Talebesi üzerinden erişmeye devam edebilirsiniz.</p>
+        <div class="actions">
+            <a href="./index.html" class="btn">Kuran Talebesi'ni Aç</a>
+            <button type="button" class="btn btn-secondary" onclick="window.location.reload()">Tekrar Dene</button>
+        </div>
     </div>
 </body>
 </html>

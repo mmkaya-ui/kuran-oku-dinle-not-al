@@ -2,6 +2,44 @@
   publish = "dist"
   command = "npm run build"
 
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    X-Frame-Options = "SAMEORIGIN"
+    Referrer-Policy = "strict-origin-when-cross-origin"
+
+[[headers]]
+  for = "/"
+  [headers.values]
+    Cache-Control = "public, max-age=0, must-revalidate"
+
+[[headers]]
+  for = "/index.html"
+  [headers.values]
+    Cache-Control = "public, max-age=0, must-revalidate"
+
+[[headers]]
+  for = "/sw.js"
+  [headers.values]
+    Cache-Control = "public, max-age=0, must-revalidate"
+
+[[headers]]
+  for = "/assets/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"
+
+# Prevent missing hashed assets or tafsir JSONs from returning HTTP 200 SPA HTML
+[[redirects]]
+  from = "/assets/*"
+  to = "/offline.html"
+  status = 404
+
+[[redirects]]
+  from = "/data/*"
+  to = "/offline.html"
+  status = 404
+
 [[redirects]]
   from = "/*"
   to = "/index.html"

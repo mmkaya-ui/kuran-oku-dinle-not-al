@@ -1,21 +1,21 @@
 /**
  * Storage Layer
- * - prefs:    sync localStorage for tiny boot-critical values (theme, fontSize, etc.)
- * - notes:    IndexedDB store for note objects (potentially many, can grow large)
+ * - prefs:     sync localStorage for tiny boot-critical values (theme, fontSize, etc.)
+ * - notes:     IndexedDB store for note objects (potentially many, can grow large)
  * - playlists: IndexedDB store for playlist objects
- * - bigCache: IndexedDB store for heavy serialized blobs (quran index, schedule xlsx cache)
+ * - bigCache:  IndexedDB-only store for heavy serialized blobs (Quran surahs, search index, WBW)
  *
- * One-time migration: legacy localStorage keys are moved to IndexedDB on first run.
+ * One-time migration: legacy localStorage keys are safely moved to IndexedDB on first run
+ * using a singleton promise guard (never deletes source key unless IDB write succeeds!).
  */
 import localforage from 'localforage';
 
-// ---------- Sync (localStorage) — for boot-critical small values ----------
 export const prefs = {
     get(key, fallback = null) {
         try {
             const v = localStorage.getItem(key);
             return v === null ? fallback : v;
-        } catch (e) {
+        } catch {
             return fallback;
         }
     },
@@ -23,7 +23,7 @@ export const prefs = {
         try {
             const v = localStorage.getItem(key);
             return v === null ? fallback : JSON.parse(v);
-        } catch (e) {
+        } catch {
             return fallback;
         }
     },
@@ -46,11 +46,10 @@ export const prefs = {
         }
     },
     remove(key) {
-        try { localStorage.removeItem(key); } catch (e) {}
+        try { localStorage.removeItem(key); } catch {}
     }
 };
 
-// ---------- Async (IndexedDB via localforage) ----------
 const dbName = 'quran_app';
 
 export const notesStore = localforage.createInstance({
@@ -65,14 +64,13 @@ export const playlistsStore = localforage.createInstance({
     driver: [localforage.INDEXEDDB, localforage.LOCALSTORAGE]
 });
 
+// IndexedDB-only so multi-MB Quran caches NEVER overflow 5MB localStorage and corrupt user prefs!
 export const bigCacheStore = localforage.createInstance({
     name: dbName,
     storeName: 'bigCache',
-    driver: [localforage.INDEXEDDB, localforage.LOCALSTORAGE]
+    driver: [localforage.INDEXEDDB]
 });
 
-// ---------- Notes API ----------
-// Note keys are 'quran_note_{surah}_{ayah}' for legacy compatibility
 export const notes = {
     async get(key) {
         return await notesStore.getItem(key);
@@ -95,7 +93,6 @@ export const notes = {
     }
 };
 
-// ---------- Playlists API ----------
 const PLAYLISTS_KEY = 'all';
 export const playlists = {
     async getAll() {
@@ -107,71 +104,107 @@ export const playlists = {
     }
 };
 
-// ---------- Big cache (Quran index, schedule cache) ----------
 export const bigCache = {
     async get(key) {
-        return await bigCacheStore.getItem(key);
+        try {
+            return await bigCacheStore.getItem(key);
+        } catch {
+            return null;
+        }
     },
     async set(key, value) {
-        return await bigCacheStore.setItem(key, value);
+        try {
+            return await bigCacheStore.setItem(key, value);
+        } catch (e) {
+            console.warn('[bigCache] set failed', key, e);
+            return null;
+        }
     },
     async remove(key) {
-        return await bigCacheStore.removeItem(key);
+        try {
+            return await bigCacheStore.removeItem(key);
+        } catch {
+            return null;
+        }
+    },
+    async keys() {
+        try {
+            return await bigCacheStore.keys();
+        } catch {
+            return [];
+        }
+    },
+    async removeMatching(predicate) {
+        try {
+            const allKeys = await bigCacheStore.keys();
+            const targets = allKeys.filter(predicate);
+            await Promise.all(targets.map(k => bigCacheStore.removeItem(k)));
+            return targets.length;
+        } catch {
+            return 0;
+        }
     }
 };
 
-// ---------- One-time migration from localStorage ----------
 const MIGRATION_FLAG = 'storage_migrated_v1';
+let migrationPromise = null;
 
-export async function migrateFromLocalStorage() {
-    if (prefs.get(MIGRATION_FLAG) === 'done') return;
+export function migrateFromLocalStorage() {
+    if (prefs.get(MIGRATION_FLAG) === 'done') return Promise.resolve();
+    if (migrationPromise) return migrationPromise;
 
-    try {
-        // 1. Migrate notes (quran_note_*)
-        const noteKeys = [];
-        for (let i = 0; i < localStorage.length; i++) {
-            const key = localStorage.key(i);
-            if (key && key.startsWith('quran_note_')) noteKeys.push(key);
-        }
-        for (const key of noteKeys) {
-            const raw = localStorage.getItem(key);
-            if (raw) {
-                let value;
-                try { value = JSON.parse(raw); } catch { value = raw; }
-                await notesStore.setItem(key, value);
-                localStorage.removeItem(key);
+    migrationPromise = (async () => {
+        try {
+            // 1. Migrate legacy notes (quran_note_*) — only remove source key AFTER IDB write succeeds
+            const noteKeys = [];
+            for (let i = 0; i < localStorage.length; i++) {
+                const key = localStorage.key(i);
+                if (key && key.startsWith('quran_note_')) noteKeys.push(key);
             }
-        }
-        if (noteKeys.length) console.log(`[storage] migrated ${noteKeys.length} notes`);
+            for (const key of noteKeys) {
+                const raw = localStorage.getItem(key);
+                if (raw) {
+                    let value;
+                    try { value = JSON.parse(raw); } catch { value = raw; }
+                    await notesStore.setItem(key, value);
+                    localStorage.removeItem(key);
+                }
+            }
 
-        // 2. Migrate playlists
-        const plRaw = localStorage.getItem('quran_playlists');
-        if (plRaw) {
+            // 2. Migrate legacy playlists — NEVER delete quran_playlists if IDB write throws!
+            const plRaw = localStorage.getItem('quran_playlists');
+            if (plRaw) {
+                let parsedPlaylists = null;
+                let parseFailed = false;
+                try {
+                    parsedPlaylists = JSON.parse(plRaw);
+                } catch {
+                    parseFailed = true;
+                }
+                if (parseFailed) {
+                    localStorage.removeItem('quran_playlists');
+                } else if (Array.isArray(parsedPlaylists)) {
+                    await playlistsStore.setItem(PLAYLISTS_KEY, parsedPlaylists);
+                    localStorage.removeItem('quran_playlists');
+                } else {
+                    localStorage.removeItem('quran_playlists');
+                }
+            }
+
+            // 3. Remove obsolete v2 search index keys from localStorage (v3 uses quran_index_v3 in IndexedDB)
             try {
-                const arr = JSON.parse(plRaw);
-                if (Array.isArray(arr)) await playlistsStore.setItem(PLAYLISTS_KEY, arr);
+                localStorage.removeItem('quran_index_v2');
+                localStorage.removeItem('quran_index_v2_ts');
+                localStorage.removeItem('ders_programi_v9_xlsx');
             } catch {}
-            localStorage.removeItem('quran_playlists');
+
+            prefs.set(MIGRATION_FLAG, 'done');
+        } catch (e) {
+            console.warn('[storage] migration error (will retry next boot):', e);
+        } finally {
+            migrationPromise = null;
         }
+    })();
 
-        // 3. Migrate Quran index cache
-        const idxRaw = localStorage.getItem('quran_index_v2');
-        const idxTs = localStorage.getItem('quran_index_v2_ts');
-        if (idxRaw) {
-            try {
-                await bigCacheStore.setItem('quran_index_v2', JSON.parse(idxRaw));
-                if (idxTs) await bigCacheStore.setItem('quran_index_v2_ts', parseInt(idxTs) || 0);
-            } catch {}
-            localStorage.removeItem('quran_index_v2');
-            localStorage.removeItem('quran_index_v2_ts');
-        }
-
-        // 4. Migrate schedule cache (kept in localStorage too — small, sync use)
-        // ders_programi_v9_xlsx stays in localStorage; vanilla schedule app reads it sync.
-
-        prefs.set(MIGRATION_FLAG, 'done');
-        console.log('[storage] migration complete');
-    } catch (e) {
-        console.warn('[storage] migration error', e);
-    }
+    return migrationPromise;
 }
