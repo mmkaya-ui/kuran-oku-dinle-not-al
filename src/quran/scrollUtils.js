@@ -26,7 +26,7 @@ export function isProgrammaticScrollActive() {
     return Date.now() < programmaticScrollUntil;
 }
 
-export function markUserManualScroll(ms = 1500) {
+export function markUserManualScroll(ms = 2500) {
     userManualScrollUntil = Math.max(userManualScrollUntil, Date.now() + ms);
 }
 
@@ -90,12 +90,15 @@ export function computeWordFollowScrollTarget({
     wordBottomInViewport,
     containerTopInViewport,
     topInset = 16,
-    bottomInset = 24
+    bottomInset = 24,
+    allowScrollUp = false
 }) {
     const safeTop = containerTopInViewport + topInset;
     const safeBottom = containerTopInViewport + containerHeight - bottomInset;
 
-    if (wordTopInViewport >= safeTop && wordBottomInViewport <= safeBottom) {
+    if (!allowScrollUp) {
+        if (wordBottomInViewport <= safeBottom) return null;
+    } else if (wordTopInViewport >= safeTop && wordBottomInViewport <= safeBottom) {
         return null;
     }
 
@@ -104,8 +107,12 @@ export function computeWordFollowScrollTarget({
     const wordAbsTop = containerScrollTop + (wordTopInViewport - containerTopInViewport);
     const desired = wordAbsTop - targetOffsetFromContainerTop;
     const maxScroll = Math.max(0, scrollHeight - containerHeight);
+    const clamped = Math.round(Math.max(0, Math.min(maxScroll, desired)));
 
-    return Math.round(Math.max(0, Math.min(maxScroll, desired)));
+    if (!allowScrollUp && clamped <= containerScrollTop) {
+        return null;
+    }
+    return clamped;
 }
 
 export function measurePlayerBottomInset(containerRect, containerHeight = containerRect?.height || 0) {
@@ -121,20 +128,33 @@ export function measurePlayerBottomInset(containerRect, containerHeight = contai
 
 export function measureMobileTopBarInset(containerRect, assumingHidden = false) {
     if (assumingHidden || typeof document === 'undefined' || !containerRect) return 10;
+    let inset = 10;
+    if (isMobileViewport()) {
+        const headerEl = document.querySelector('#quran-root > div > header');
+        if (headerEl && !headerEl.classList.contains('quran-header-hidden')) {
+            const hRect = headerEl.getBoundingClientRect();
+            if (hRect.height > 0 && hRect.bottom > containerRect.top + 4) {
+                inset = Math.max(inset, Math.round(hRect.bottom - containerRect.top) + 10);
+            }
+        }
+    }
     const surahBar = document.querySelector('#main-scroll [data-testid="mobile-surah-bar"]');
-    if (!surahBar) return 10;
-    const rect = surahBar.getBoundingClientRect();
-    if (rect.height <= 0 || rect.bottom <= containerRect.top + 4) return 10;
-    return Math.min(80, Math.max(10, Math.round(rect.bottom - containerRect.top) + 8));
+    if (surahBar && !surahBar.classList.contains('pointer-events-none')) {
+        const rect = surahBar.getBoundingClientRect();
+        if (rect.height > 0 && rect.bottom > containerRect.top + 4) {
+            inset = Math.max(inset, Math.round(rect.bottom - containerRect.top) + 8);
+        }
+    }
+    return Math.min(280, inset);
 }
 
-function getMobileHeaderGain() {
-    if (!isMobileViewport() || typeof document === 'undefined') return 0;
-    const headerEl = document.querySelector('#quran-root > div > header');
-    if (!headerEl || headerEl.classList.contains('quran-header-hidden')) return 0;
-    const h = headerEl.offsetHeight || 0;
-    // Wait: if header is pinned (e.g. search focused / Aa menu open), don't claim gain unless it actually hides
-    return h;
+function hasPinnedHeaderBlocker() {
+    if (typeof document === 'undefined') return false;
+    const activeEl = document.activeElement;
+    if (activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA') && document.getElementById('quran-root')?.contains(activeEl)) {
+        return true;
+    }
+    return !!document.querySelector('#quran-root [data-testid="wbw-tooltip"], #quran-root [data-testid="bookmark-ribbon-menu"], #quran-root [data-testid="ayah-playlist-menu"], #quran-root [data-testid^="popover-"]');
 }
 
 export function scrollMainTo(top, { behavior = 'auto', guardMs } = {}) {
@@ -165,25 +185,15 @@ export function scrollToAyahElement(el, { behavior = 'smooth', isAutoFollow = fa
     const elRect = el.getBoundingClientRect();
     const elTop = container.scrollTop + (elRect.top - containerRect.top);
 
-    let expectedHeaderGain = 0;
     const shouldHideMobileHeader = !!(isAutoFollow && isMobileViewport());
+    const willHideMobileHeader = shouldHideMobileHeader && !hasPinnedHeaderBlocker();
     if (shouldHideMobileHeader) {
-        expectedHeaderGain = getMobileHeaderGain();
         requestMobileHeaderHidden(true, { forceForAutoFollow: true, graceMs: 650 });
-        // Verify if header actually hid (might be pinned by search focus / modal)
-        const headerEl = document.querySelector('#quran-root > div > header');
-        if (headerEl && !headerEl.classList.contains('quran-header-hidden')) {
-            // React state update is async; compute target if header will hide (unless pinned by active search)
-            const activeTag = document.activeElement?.tagName;
-            if (activeTag === 'INPUT' && headerEl.contains(document.activeElement)) {
-                expectedHeaderGain = 0;
-            }
-        }
     }
 
-    const effectiveContainerHeight = container.clientHeight + expectedHeaderGain;
-    const topInset = measureMobileTopBarInset(containerRect, shouldHideMobileHeader && expectedHeaderGain > 0);
-    const bottomInset = measurePlayerBottomInset(containerRect, effectiveContainerHeight);
+    const containerHeight = container.clientHeight;
+    const topInset = measureMobileTopBarInset(containerRect, willHideMobileHeader);
+    const bottomInset = measurePlayerBottomInset(containerRect, containerHeight);
 
     let coreHeight = 0;
     if (!isInlineFlow) {
@@ -197,7 +207,7 @@ export function scrollToAyahElement(el, { behavior = 'smooth', isAutoFollow = fa
     }
 
     const targetTop = computeAyahScrollTarget({
-        containerHeight: effectiveContainerHeight,
+        containerHeight,
         scrollHeight: container.scrollHeight,
         elTop,
         elHeight: elRect.height,
@@ -229,20 +239,32 @@ export function scrollActiveWordIntoView(wordEl, { behavior = 'smooth' } = {}) {
     const wordRect = wordEl.getBoundingClientRect();
     if (wordRect.height <= 0 && wordRect.width <= 0) return false;
 
-    const expectedHeaderGain = isMobileViewport() ? getMobileHeaderGain() : 0;
-    const effectiveContainerHeight = container.clientHeight + expectedHeaderGain;
-    const topInset = measureMobileTopBarInset(containerRect, isMobileViewport() && expectedHeaderGain > 0) + 6;
-    const bottomInset = measurePlayerBottomInset(containerRect, effectiveContainerHeight) + 12;
+    // Only follow along when the verse & Arabic block remain on screen (if user scrolled down to read meal, never pull back up)
+    const ayahCard = wordEl.closest('[id^="ayah-"]');
+    const arabicSection = wordEl.closest('[data-ayah-section="arabic"]') || wordEl.parentElement;
+    const cardRect = ayahCard?.getBoundingClientRect();
+    const arabicRect = arabicSection?.getBoundingClientRect();
+    if (cardRect && (cardRect.bottom <= containerRect.top + 12 || cardRect.top >= containerRect.bottom - 16)) {
+        return false;
+    }
+    if (arabicRect && (arabicRect.bottom <= containerRect.top + 12 || arabicRect.top >= containerRect.bottom - 16)) {
+        return false;
+    }
+
+    const mobilePinned = hasPinnedHeaderBlocker();
+    const topInset = measureMobileTopBarInset(containerRect, isMobileViewport() && !mobilePinned) + 6;
+    const bottomInset = measurePlayerBottomInset(containerRect, container.clientHeight) + 28;
 
     const targetTop = computeWordFollowScrollTarget({
         containerScrollTop: container.scrollTop,
-        containerHeight: effectiveContainerHeight,
+        containerHeight: container.clientHeight,
         scrollHeight: container.scrollHeight,
         wordTopInViewport: wordRect.top,
         wordBottomInViewport: wordRect.bottom,
         containerTopInViewport: containerRect.top,
         topInset,
-        bottomInset
+        bottomInset,
+        allowScrollUp: false
     });
 
     if (targetTop === null || Math.abs(targetTop - container.scrollTop) < 8) {

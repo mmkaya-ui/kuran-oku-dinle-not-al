@@ -473,16 +473,29 @@ header {
 
 @media (max-width: 767.98px) {
     #quran-root > div > header {
-        position: relative;
-        top: auto;
-        will-change: margin-top, opacity;
-        transition: margin-top 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease, background-color 0.3s ease, border-color 0.3s ease;
+        position: absolute;
+        top: 0;
+        left: 0;
+        right: 0;
+        z-index: 50;
+        transform: translateY(0);
+        will-change: transform, opacity;
+        transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease, background-color 0.3s ease, border-color 0.3s ease;
     }
 
     #quran-root > div > header.quran-header-hidden {
-        margin-top: calc(-1 * var(--quran-header-h, 148px));
+        transform: translateY(-100%);
         opacity: 0;
         pointer-events: none;
+    }
+
+    #quran-root #main-scroll {
+        padding-top: calc(var(--quran-header-h, 148px) + 1rem);
+        scroll-padding-top: calc(var(--quran-header-h, 148px) + 1rem);
+    }
+
+    #quran-root #main-scroll [data-testid="mobile-surah-bar"].mobile-surah-bar-visible {
+        top: calc(var(--quran-header-h, 148px) + 4px);
     }
 }
 

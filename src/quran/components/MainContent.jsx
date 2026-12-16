@@ -111,7 +111,7 @@ const MainContent = ({ onOpenMobileSidebar, mobileHeaderHidden = false, setMobil
             const step = y - lastScrollY.current;
             const inHeaderGrace = Date.now() < (ignoreHeaderScrollUntilRef?.current || 0);
             const isBottomClampBounce = step < 0 && maxScroll < prevMaxScrollRef.current - 4 && y >= maxScroll - 8;
-            if (inHeaderGrace && y > 18 && (Math.abs(step) < 12 || isBottomClampBounce)) {
+            if (inHeaderGrace && y > 20 && (Math.abs(step) < 12 || isBottomClampBounce)) {
                 lastScrollY.current = y;
                 anchorYRef.current = y;
                 prevMaxScrollRef.current = maxScroll;
@@ -120,10 +120,10 @@ const MainContent = ({ onOpenMobileSidebar, mobileHeaderHidden = false, setMobil
             }
 
             if (Math.abs(step) >= 4) {
-                markUserManualScroll(1500);
+                markUserManualScroll(2500);
             }
 
-            if (y <= 18) {
+            if (y <= 20) {
                 setShowMobileSelect(true);
                 setMobileHeaderHidden?.(false, { graceMs: 0 });
                 lastScrollY.current = y;
@@ -390,7 +390,7 @@ const MainContent = ({ onOpenMobileSidebar, mobileHeaderHidden = false, setMobil
 
                 {/* Mobile Surah Select + Cüz/Sayfa/Hatim Drawer Trigger */}
                 {!loading && !searching && viewMode === 'reader' && (
-                    <div data-testid="mobile-surah-bar" className={`md:hidden sticky left-0 w-full z-10 bg-white dark:bg-black border-b border-gray-200 dark:border-neutral-800 pt-1 px-2 pb-2 shadow-sm flex gap-1.5 mb-4 rounded-lg transition-transform duration-300 ease-out ${showMobileSelect ? 'translate-y-0 top-0' : '-translate-y-full -top-20 pointer-events-none'}`}>
+                    <div data-testid="mobile-surah-bar" className={`md:hidden sticky left-0 w-full z-10 bg-white dark:bg-black border-b border-gray-200 dark:border-neutral-800 pt-1 px-2 pb-2 shadow-sm flex gap-1.5 mb-4 rounded-lg transition-transform duration-300 ease-out ${showMobileSelect ? 'mobile-surah-bar-visible translate-y-0 top-0' : '-translate-y-full -top-20 pointer-events-none'}`}>
                         <button
                             type="button"
                             onClick={onOpenMobileSidebar}

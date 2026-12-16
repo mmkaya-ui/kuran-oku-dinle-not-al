@@ -165,7 +165,10 @@ const AppContainer = () => {
         if (!el) return;
         const updateHeightVar = () => {
             const h = el.offsetHeight;
-            if (h > 0) el.style.setProperty('--quran-header-h', `${h}px`);
+            if (h > 0) {
+                el.style.setProperty('--quran-header-h', `${h}px`);
+                el.parentElement?.style.setProperty('--quran-header-h', `${h}px`);
+            }
         };
         updateHeightVar();
         let ro = null;

@@ -125,7 +125,7 @@ describe('scrollUtils — viewport-aware ayah & word scroll math', () => {
         expect(newWordTop).toBeLessThanOrEqual(140);
     });
 
-    it('scrolls back up smoothly when active word is scrolled above the visible top edge', () => {
+    it('does not pull user back upward by default when user scrolled down to read meal', () => {
         const target = computeWordFollowScrollTarget({
             containerScrollTop: 900,
             containerHeight: 650,
@@ -135,6 +135,21 @@ describe('scrollUtils — viewport-aware ayah & word scroll math', () => {
             containerTopInViewport: 0,
             topInset: 16,
             bottomInset: 160
+        });
+        expect(target).toBeNull();
+    });
+
+    it('scrolls back up smoothly only when allowScrollUp is explicitly enabled', () => {
+        const target = computeWordFollowScrollTarget({
+            containerScrollTop: 900,
+            containerHeight: 650,
+            scrollHeight: 4000,
+            wordTopInViewport: -40,
+            wordBottomInViewport: 0,
+            containerTopInViewport: 0,
+            topInset: 16,
+            bottomInset: 160,
+            allowScrollUp: true
         });
         expect(target).not.toBeNull();
         expect(target).toBeLessThan(900);
