@@ -1,5 +1,8 @@
 import { defineConfig, devices } from '@playwright/test';
 
+const PORT = Number(process.env.PLAYWRIGHT_PORT || 4174);
+const BASE_URL = `http://127.0.0.1:${PORT}`;
+
 export default defineConfig({
     testDir: './tests/e2e',
     timeout: 60000,
@@ -9,14 +12,14 @@ export default defineConfig({
     retries: process.env.CI ? 1 : 0,
     reporter: [['list']],
     use: {
-        baseURL: 'http://127.0.0.1:4173',
+        baseURL: BASE_URL,
         serviceWorkers: 'block',
         trace: 'retain-on-failure'
     },
     webServer: {
-        command: 'npx vite preview --port 4173 --host 127.0.0.1 --strictPort',
-        url: 'http://127.0.0.1:4173',
-        reuseExistingServer: !process.env.CI,
+        command: `npx vite preview --port ${PORT} --host 127.0.0.1 --strictPort`,
+        url: BASE_URL,
+        reuseExistingServer: false,
         timeout: 30000
     },
     projects: [

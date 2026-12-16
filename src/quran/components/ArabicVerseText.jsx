@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuranPrefs, useQuranData, useQuranAudio } from '../QuranContext.jsx';
 import { getArabicFontMeta } from '../constants.js';
+import { markProgrammaticScroll, scrollActiveWordIntoView } from '../scrollUtils.js';
 import { findActiveWordIndex, splitVerseIntoWords } from '../tajweedParser.js';
 
 /**
@@ -24,7 +25,7 @@ const ArabicVerseText = React.memo(({
 }) => {
     const { viewPrefs } = useQuranPrefs();
     const { wbwBySurah, loadWbwForSurah } = useQuranData();
-    const { audioRef, getVerseWordSegments, seekToWord, segmentsReadyVersion } = useQuranAudio();
+    const { audioRef, getVerseWordSegments, seekToWord, segmentsReadyVersion, autoScrollEnabled } = useQuranAudio();
 
     const wordHighlightEnabled = viewPrefs?.wordHighlight !== false;
     const hifzBlurMode = !!viewPrefs?.hifzBlurMode;
@@ -43,6 +44,7 @@ const ArabicVerseText = React.memo(({
     const [loadingWbw, setLoadingWbw] = useState(false);
     const mountedRef = useRef(true);
     const wbwReqIdRef = useRef(0);
+    const verseRootRef = useRef(null);
 
     useEffect(() => () => { mountedRef.current = false; }, []);
 
@@ -110,6 +112,13 @@ const ArabicVerseText = React.memo(({
         };
     }, [isActive, isPlaying, wordHighlightEnabled, audioRef, getVerseWordSegments, surahNumber, numberInSurah, segmentsReadyVersion]);
 
+    // In long ayahs, smoothly scroll `#main-scroll` when active highlighted word exits the unobstructed viewport band
+    useEffect(() => {
+        if (!isActive || !isPlaying || !autoScrollEnabled || activeWordIdx == null) return;
+        const wordEl = verseRootRef.current?.querySelector(`[data-word-index="${activeWordIdx}"]`);
+        if (wordEl) scrollActiveWordIntoView(wordEl, { behavior: 'smooth' });
+    }, [activeWordIdx, isActive, isPlaying, autoScrollEnabled]);
+
     const handleWordClick = async (e, wordIndex, isBlurred) => {
         // 1. In Ezber Testi blur mode, first tap reveals the hidden word
         if (isBlurred) {
@@ -132,6 +141,7 @@ const ArabicVerseText = React.memo(({
         // 3. In Card Mode (non-inline), tap shows Turkish Word-by-Word meaning tooltip!
         if (!inline && wbwTooltipEnabled) {
             e.stopPropagation();
+            markProgrammaticScroll(250);
             if (selectedWordIdx === wordIndex) {
                 setSelectedWordIdx(null);
                 return;
@@ -201,7 +211,7 @@ const ArabicVerseText = React.memo(({
     });
 
     if (inline) {
-        return <span className="font-arabic" style={{ fontFamily }}>{content}</span>;
+        return <span ref={verseRootRef} className="font-arabic" style={{ fontFamily }}>{content}</span>;
     }
 
     const activeWbwEntry = selectedWordIdx ? wbwBySurah?.[surahNumber]?.[numberInSurah]?.[selectedWordIdx] : null;
@@ -209,7 +219,7 @@ const ArabicVerseText = React.memo(({
     const fallbackWordAr = selectedWordObj ? selectedWordObj.tokens.map(t => t.text).join('') : '';
 
     return (
-        <div>
+        <div ref={verseRootRef}>
             <p
                 className="font-arabic text-slate-800 dark:text-slate-100"
                 style={{ fontFamily, fontSize: `${fontSize + 12}px` }}
@@ -258,7 +268,10 @@ const ArabicVerseText = React.memo(({
                     </div>
                     <button
                         type="button"
-                        onClick={() => setSelectedWordIdx(null)}
+                        onClick={() => {
+                            markProgrammaticScroll(250);
+                            setSelectedWordIdx(null);
+                        }}
                         aria-label="Kelime manasını kapat"
                         className="w-7 h-7 rounded-full bg-white/80 dark:bg-black/40 text-slate-500 hover:text-red-500 flex items-center justify-center shrink-0"
                     >

@@ -763,7 +763,10 @@ test.describe('Playback Recovery, 6-Reciter Word Sync, Turkish WBW & Search Stre
         await page.goto('/#quran/18');
         await expect(page.getByRole('heading', { name: 'Kehf', exact: true })).toBeVisible({ timeout: 15000 });
         const playerRegion = page.getByRole('region', { name: 'Ses çalar' });
-        await page.getByRole('button', { name: /Dinle/i }).first().click();
+        const firstDinleBtn = page.getByRole('button', { name: /Dinle/i }).first();
+        await firstDinleBtn.scrollIntoViewIfNeeded();
+        if (viewportWidth < 768) await page.waitForTimeout(300);
+        await firstDinleBtn.click();
         await expect(playerRegion).toBeVisible({ timeout: 10000 });
 
         const hatimBtn = page.getByRole('button', { name: /Okudum İşaretle/i });

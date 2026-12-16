@@ -23,6 +23,7 @@ import {
     stripArabicDiacritics
 } from './constants.js';
 import { fetchSurahWordByWord } from './wordByWord.js';
+import { scrollMainTo, scrollToAyahElement } from './scrollUtils.js';
 
 const buildOfflineSurahCatalog = () => SURAH_NAMES_TR.map((trName, idx) => ({
     number: idx + 1,
@@ -87,7 +88,7 @@ export const QuranDataProvider = ({ children }) => {
         if (term) {
             setSearchQuery(normalizedId ? `${getSurahNameTR(normalizedId)}: ${term}` : term);
         }
-        document.getElementById('main-scroll')?.scrollTo({ top: 0, behavior: 'auto' });
+        scrollMainTo(0, { behavior: 'auto' });
     }, []);
     const [recentSearches, setRecentSearches] = useState(() => {
         try {
@@ -196,7 +197,7 @@ export const QuranDataProvider = ({ children }) => {
                     const mainScroll = document.getElementById('main-scroll');
                     const alreadyAtTopForFirstAyah = Number(target.numberInSurah) === 1 && (!mainScroll || mainScroll.scrollTop < 80);
                     if (!alreadyAtTopForFirstAyah) {
-                        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                        scrollToAyahElement(el, { behavior: 'smooth', isAutoFollow: !!shouldPlay });
                     }
                     el.classList.add('ring-2', 'ring-amber-400');
                     schedule(() => { if (el.isConnected) el.classList.remove('ring-2', 'ring-amber-400'); }, 2200);
@@ -282,13 +283,13 @@ export const QuranDataProvider = ({ children }) => {
             let attempts = 0;
             const restoreScroll = () => {
                 if (cancelled || jumpTargetRef.current || jumpScrollTimersRef.current.size > 0) return;
-                mainScroll.scrollTo({ top: savedScroll, behavior: 'auto' });
+                scrollMainTo(savedScroll, { behavior: 'auto' });
                 if (Math.abs(mainScroll.scrollTop - savedScroll) <= 2) return;
                 if (attempts++ < 40) timerId = setTimeout(restoreScroll, 40);
             };
             requestAnimationFrame(restoreScroll);
         } else if (!jumpTargetRef.current && jumpScrollTimersRef.current.size === 0) {
-            mainScroll.scrollTo({ top: 0, behavior: 'auto' });
+            scrollMainTo(0, { behavior: 'auto' });
         }
 
         const handleScroll = () => {
@@ -1083,7 +1084,9 @@ export const QuranDataProvider = ({ children }) => {
 
         setSearchQuery(queryRaw);
         scrollPositionsRef.current.search = 0;
-        if (viewModeRef.current === 'search') document.getElementById('main-scroll')?.scrollTo({ top: 0, behavior: 'auto' });
+        if (viewModeRef.current === 'search') {
+            scrollMainTo(0, { behavior: 'auto' });
+        }
         setSearching(true);
         setViewMode('search');
         setAllSearchMatches([]);
@@ -1375,7 +1378,7 @@ export const QuranDataProvider = ({ children }) => {
                             scheduleJumpScroll(target, { shouldPlay: false, initialDelayMs: 80, retryDelayMs: 80, setActiveEvenIfPlaying: true });
                         }
                     } else {
-                        document.getElementById('main-scroll')?.scrollTo({ top: 0, behavior: 'smooth' });
+                        scrollMainTo(0, { behavior: 'smooth' });
                     }
                 }
                 if (state.view === 'search' && state.query && searchQuery !== state.query) {

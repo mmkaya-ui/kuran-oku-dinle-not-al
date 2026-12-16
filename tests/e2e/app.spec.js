@@ -1,3 +1,4 @@
+import http from 'node:http';
 import { test, expect } from '@playwright/test';
 import { AYAH_COUNTS, SURAH_NAMES_TR } from '../../src/lib/surahParser.js';
 
@@ -344,6 +345,16 @@ test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
         await wbwTooltip.getByRole('button', { name: 'Kelime manasını kapat' }).click();
         await expect(wbwTooltip).toHaveCount(0);
 
+        if (page.viewportSize().width < 768) {
+            await page.evaluate(() => {
+                const el = document.getElementById('main-scroll');
+                el.dispatchEvent(new Event('wheel'));
+                el.scrollTop = 0;
+                el.dispatchEvent(new Event('scroll'));
+            });
+            await expect(page.locator('#quran-root > div > header')).not.toHaveClass(/quran-header-hidden/);
+        }
+
         // 2. Quick Aa menu in Quran header + ViewSettingsModal (Sepia Theme, Arabic Font, Tajweed, Meal Customizer & Full Backup)
         const quranAaBtn = page.viewportSize().width < 640
             ? page.getByTestId('quran-ui-scale-btn-mobile')
@@ -572,6 +583,15 @@ test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
         await page.locator('[id^="ayah-"]').first().getByRole('button', { name: 'Listeye ekle' }).click();
         await page.locator('input[placeholder="Yeni Liste"]').fill('Favorilerim');
         await page.locator('input[placeholder="Yeni Liste"] + button').click();
+        if (page.viewportSize().width < 768) {
+            await page.evaluate(() => {
+                const el = document.getElementById('main-scroll');
+                el.dispatchEvent(new Event('wheel'));
+                el.scrollTop = 0;
+                el.dispatchEvent(new Event('scroll'));
+            });
+            await expect(page.locator('#quran-root > div > header')).not.toHaveClass(/quran-header-hidden/);
+        }
         await page.getByRole('button', { name: /Listelerim/i }).click();
         await expect(page.locator('#main-scroll')).toContainText('Favorilerim');
         await expect(page.getByTestId('curated-collections-grid')).toBeVisible();
@@ -714,6 +734,15 @@ test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
             el.dispatchEvent(new Event('scroll'));
         });
         await page.waitForTimeout(80);
+        // On mobile, scroll up slightly (> 300 preserved) so the collapsible header tabs are visible before switching views
+        if (page.viewportSize().width < 768) {
+            await page.evaluate(() => {
+                const el = document.getElementById('main-scroll');
+                el.scrollTop = 410;
+                el.dispatchEvent(new Event('scroll'));
+            });
+            await expect(page.locator('#quran-root > div > header')).not.toHaveClass(/quran-header-hidden/);
+        }
 
         // 1. Open Listelerim -> Liste A -> Start playback on Bakara 1 inside Liste A
         await page.getByRole('button', { name: /Listelerim/i }).click();
@@ -1119,5 +1148,251 @@ test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
         await expect(nav2.getByTestId('btn-download-full-text')).toBeVisible();
 
         expect(errors).toEqual([]);
+    });
+
+    test('Mobile Smart Header, Auto-Follow Alignment (Arabic + Okunuş + 1st Meal) & Long-Ayah Word Follow', async ({ page, browserName }) => {
+        const errors = [];
+        page.on('pageerror', err => errors.push(`pageerror: ${err.message}`));
+        page.on('console', msg => { if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`); });
+
+        if (browserName === 'webkit') {
+            await page.addInitScript(() => {
+                const origPlay = HTMLMediaElement.prototype.play;
+                HTMLMediaElement.prototype.play = function (...args) {
+                    const p = origPlay.apply(this, args);
+                    return p.catch((err) => {
+                        if (err && err.name === 'NotSupportedError') {
+                            this.dispatchEvent(new Event('play'));
+                            return;
+                        }
+                        throw err;
+                    });
+                };
+            });
+        }
+
+        await setupMockRoutes(page);
+
+        const LONG_TEST_WAV = createSilentWavBuffer(90);
+        const audioSrv = http.createServer((req, res) => {
+            const corsHeaders = {
+                'Access-Control-Allow-Origin': '*',
+                'Accept-Ranges': 'bytes',
+                'Content-Type': 'audio/wav'
+            };
+            const total = LONG_TEST_WAV.length;
+            const range = req.headers.range;
+            if (range) {
+                const m = /^bytes=(\d*)-(\d*)$/i.exec(String(range).trim());
+                if (m) {
+                    const start = m[1] ? parseInt(m[1], 10) : 0;
+                    const end = m[2] ? Math.min(total - 1, parseInt(m[2], 10)) : total - 1;
+                    const slice = LONG_TEST_WAV.subarray(start, end + 1);
+                    res.writeHead(206, {
+                        ...corsHeaders,
+                        'Content-Range': `bytes ${start}-${end}/${total}`,
+                        'Content-Length': String(slice.length)
+                    });
+                    res.end(slice);
+                    return;
+                }
+            }
+            res.writeHead(200, { ...corsHeaders, 'Content-Length': String(total) });
+            res.end(LONG_TEST_WAV);
+        });
+        await new Promise((resolve) => audioSrv.listen(0, '127.0.0.1', resolve));
+        const audioPort = audioSrv.address().port;
+        try {
+
+        // Give Bakara Ayah 3 (~240 Arabic words + 240 word segments) enough height so later words extend below PlayerBar even on desktop
+        const longArabicAyah3 = Array.from({ length: 240 }, (_, idx) => (idx % 2 === 0 ? 'فَاكْتُبُوهُ' : 'بِدَيْنٍ')).join(' ');
+        await page.route('https://api.alquran.cloud/v1/surah/2/editions/*', async (route) => {
+            const { editions } = buildSurahAyahs(2);
+            editions[0].ayahs[2].text = longArabicAyah3;
+            editions[1].ayahs[2].text = 'Uzun ayet türkçe okunuş metni '.repeat(12).trim();
+            editions[2].ayahs[2].text = 'Ey iman edenler! Belirli bir süre için borçlandığınızda bunu yazın. '.repeat(8).trim();
+            await route.fulfill({
+                status: 200,
+                headers: { 'Access-Control-Allow-Origin': '*' },
+                contentType: 'application/json',
+                body: JSON.stringify({ code: 200, data: editions })
+            });
+        });
+
+        await page.route('https://api.quran.com/api/v4/chapter_recitations/**', async (route) => {
+            const m = route.request().url().match(/chapter_recitations\/(\d+)\/(\d+)/);
+            const sNum = m ? parseInt(m[2], 10) : 2;
+            const count = AYAH_COUNTS[sNum - 1] || 286;
+            const timestamps = Array.from({ length: count }, (_, i) => {
+                if (sNum === 2 && i === 0) {
+                    return {
+                        verse_key: '2:1',
+                        timestamp_from: 0,
+                        timestamp_to: 15000,
+                        segments: [[1, 0, 5000], [2, 5000, 10000], [3, 10000, 14900]]
+                    };
+                }
+                if (sNum === 2 && i === 1) {
+                    return {
+                        verse_key: '2:2',
+                        timestamp_from: 15000,
+                        timestamp_to: 35000,
+                        segments: [[1, 15000, 21000], [2, 21000, 28000], [3, 28000, 34900]]
+                    };
+                }
+                if (sNum === 2 && i === 2) {
+                    // Ayah 3 (index 2): 240 words spanning 35000ms..83000ms (200ms per word)
+                    const segs = Array.from({ length: 240 }, (__, wi) => [wi + 1, 35000 + wi * 200, 35000 + (wi + 1) * 200]);
+                    return { verse_key: '2:3', timestamp_from: 35000, timestamp_to: 83000, segments: segs };
+                }
+                const fromMs = 83000 + (i - 3) * 1000;
+                const toMs = fromMs + 1000;
+                return {
+                    verse_key: `${sNum}:${i + 1}`,
+                    timestamp_from: fromMs,
+                    timestamp_to: toMs,
+                    segments: [
+                        [1, fromMs, fromMs + 320],
+                        [2, fromMs + 320, fromMs + 640],
+                        [3, fromMs + 640, toMs - 20]
+                    ]
+                };
+            });
+            await route.fulfill({
+                status: 200,
+                headers: { 'Access-Control-Allow-Origin': '*' },
+                contentType: 'application/json',
+                body: JSON.stringify({ audio_file: { audio_url: `http://127.0.0.1:${audioPort}/surah/${sNum}.wav`, timestamps } })
+            });
+        });
+
+        await page.goto('/#quran/2');
+        await expect(page.locator('#quran-root h2', { hasText: 'Bakara' })).toBeVisible({ timeout: 15000 });
+        await expect(page.locator('#ayah-8')).toBeVisible();
+
+        const isMobile = page.viewportSize().width < 768;
+        const headerLoc = page.locator('#quran-root > div > header');
+
+        // 1. Manual scroll down -> collapses header ONLY on mobile (<768px); scroll up -> reveals header cleanly
+        await page.evaluate(() => {
+            const ms = document.getElementById('main-scroll');
+            ms.scrollTop = 360;
+            ms.dispatchEvent(new Event('scroll'));
+        });
+        if (isMobile) {
+            await expect(headerLoc).toHaveClass(/quran-header-hidden/);
+            await expect.poll(() => page.evaluate(() => {
+                const h = document.querySelector('#quran-root > div > header').getBoundingClientRect();
+                const m = document.getElementById('main-scroll').getBoundingClientRect();
+                return { headerBottom: Math.round(h.bottom) || 0, mainTop: Math.round(m.top) || 0 };
+            })).toEqual({ headerBottom: 0, mainTop: 0 });
+
+            await page.evaluate(() => {
+                const ms = document.getElementById('main-scroll');
+                ms.scrollTop = 180;
+                ms.dispatchEvent(new Event('scroll'));
+            });
+            await expect(headerLoc).not.toHaveClass(/quran-header-hidden/);
+            await expect.poll(() => page.evaluate(() => Math.round(document.querySelector('#quran-root > div > header').getBoundingClientRect().top))).toBeGreaterThanOrEqual(0);
+        } else {
+            await page.waitForTimeout(150);
+            await expect(headerLoc).not.toHaveClass(/quran-header-hidden/);
+        }
+
+        // Scroll back to top cleanly before starting playback
+        await page.evaluate(() => {
+            const ms = document.getElementById('main-scroll');
+            ms.scrollTop = 0;
+            ms.dispatchEvent(new Event('scroll'));
+        });
+        await expect(headerLoc).not.toHaveClass(/quran-header-hidden/);
+
+        // 2. Start playback on Bakara 1 -> advance to Bakara 2 -> mobile header auto-hides & Arabic + Okunuş + 1st Meal visible above PlayerBar!
+        await page.locator('#ayah-8').getByRole('button', { name: /Dinle/i }).click();
+        const player = page.getByRole('region', { name: 'Ses çalar' });
+        await expect(player).toBeVisible();
+        await expect(player).toContainText('Bakara 1/286 Ayet');
+
+        await player.getByRole('button', { name: 'Sonraki ayet' }).click();
+        await expect(player).toContainText('Bakara 2/286 Ayet');
+        if (isMobile) {
+            await expect(headerLoc).toHaveClass(/quran-header-hidden/);
+        } else {
+            await expect(headerLoc).not.toHaveClass(/quran-header-hidden/);
+        }
+
+        // Wait for smooth scroll + header collapse to settle, then assert Bakara 2's core sections sit cleanly inside [mainTop, playerTop]
+        await expect.poll(() => page.evaluate(() => {
+            const mainRect = document.getElementById('main-scroll').getBoundingClientRect();
+            const playerRect = document.querySelector('[role="region"][aria-label="Ses çalar"]').getBoundingClientRect();
+            const card = document.getElementById('ayah-9');
+            const arabic = card.querySelector('[data-ayah-section="arabic"]').getBoundingClientRect();
+            const translit = card.querySelector('[data-ayah-section="transliteration"]').getBoundingClientRect();
+            const firstMeal = card.querySelector('[data-ayah-section="first-meal"]').getBoundingClientRect();
+            return {
+                arabicTopOk: arabic.top >= mainRect.top - 2,
+                arabicVisibleAbovePlayer: arabic.bottom <= playerRect.top + 2,
+                translitTopOk: translit.top >= mainRect.top - 2,
+                translitVisibleAbovePlayer: translit.bottom <= playerRect.top + 2,
+                firstMealStartsAbovePlayer: firstMeal.top <= playerRect.top - 12,
+                firstMealBottomOk: firstMeal.bottom <= playerRect.top + 2
+            };
+        }), { timeout: 5000 }).toEqual({
+            arabicTopOk: true,
+            arabicVisibleAbovePlayer: true,
+            translitTopOk: true,
+            translitVisibleAbovePlayer: true,
+            firstMealStartsAbovePlayer: true,
+            firstMealBottomOk: true
+        });
+
+        // 3. Advance to long Bakara 3 (240 Arabic words) -> settle top alignment -> advance audio to word #190 (72.9s) -> #main-scroll follows word!
+        await player.getByRole('button', { name: 'Sonraki ayet' }).click();
+        await expect(player).toContainText('Bakara 3/286 Ayet');
+        await expect.poll(() => page.evaluate(() => {
+            const mainRect = document.getElementById('main-scroll').getBoundingClientRect();
+            const cardTop = document.getElementById('ayah-10')?.getBoundingClientRect().top ?? 9999;
+            return cardTop >= mainRect.top - 2 && cardTop <= mainRect.top + 60;
+        }), { timeout: 5000 }).toBe(true);
+
+        const wordPosBefore = await page.evaluate(() => {
+            const ms = document.getElementById('main-scroll');
+            const playerRect = document.querySelector('[role="region"][aria-label="Ses çalar"]').getBoundingClientRect();
+            const w190 = document.querySelector('#ayah-10 [data-word-index="190"]').getBoundingClientRect();
+            return {
+                scrollTop: ms.scrollTop,
+                wordBottom: w190.bottom,
+                playerTop: playerRect.top
+            };
+        });
+        expect(wordPosBefore.wordBottom).toBeGreaterThan(wordPosBefore.playerTop);
+
+        // Seek audio directly to word #190 (35000 + 189 * 200 = 72800ms -> 72.9s)
+        await page.evaluate(async () => {
+            const audio = document.querySelector('body > audio');
+            for (let i = 0; i < 60 && (audio.readyState < 1 || audio.seeking); i++) {
+                await new Promise(r => setTimeout(r, 50));
+            }
+            audio.currentTime = 72.9;
+            audio.dispatchEvent(new Event('timeupdate'));
+        });
+
+        await expect(page.locator('#ayah-10 [data-word-index="190"]')).toHaveAttribute('data-word-active', 'true', { timeout: 5000 });
+        await expect.poll(() => page.evaluate(() => document.getElementById('main-scroll').scrollTop), { timeout: 5000 })
+            .toBeGreaterThan(wordPosBefore.scrollTop + 40);
+
+        await expect.poll(() => page.evaluate(() => {
+            const mainRect = document.getElementById('main-scroll').getBoundingClientRect();
+            const playerRect = document.querySelector('[role="region"][aria-label="Ses çalar"]').getBoundingClientRect();
+            const w190 = document.querySelector('#ayah-10 [data-word-index="190"]').getBoundingClientRect();
+            return w190.top >= mainRect.top - 2 && w190.bottom <= playerRect.top + 2;
+        }), { timeout: 5000 }).toBe(true);
+
+        await player.getByRole('button', { name: 'Çaları kapat' }).click();
+        await assertNoHorizontalOverflow(page, 'After Smart Header & Word Follow');
+        expect(errors).toEqual([]);
+        } finally {
+            await new Promise((resolve) => audioSrv.close(() => resolve()));
+        }
     });
 });

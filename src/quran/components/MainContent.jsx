@@ -14,6 +14,7 @@ import {
     parseSurahAyahCoord
 } from '../constants.js';
 import { formatBytes } from '../offlineManager.js';
+import { clearProgrammaticScroll, isProgrammaticScrollActive, markUserManualScroll, scrollToAyahElement } from '../scrollUtils.js';
 import { TAJWEED_LEGEND } from '../tajweedParser.js';
 import AyahCard from './AyahCard.jsx';
 import { ChunkErrorBoundary } from './ErrorBoundary.jsx';
@@ -45,7 +46,7 @@ const InfiniteScrollTrigger = ({ onIntersect }) => {
     return <div ref={ref} className="h-10 w-full flex justify-center items-center" aria-hidden="true"><i className="fa-solid fa-ellipsis fa-fade text-emerald-500"></i></div>;
 };
 
-const MainContent = ({ onOpenMobileSidebar }) => {
+const MainContent = ({ onOpenMobileSidebar, mobileHeaderHidden = false, setMobileHeaderHidden, ignoreHeaderScrollUntilRef }) => {
     const {
         sortType, setSortType, hatimSurahs, toggleSurahRead,
         viewPrefs, setViewPrefs, showToast,
@@ -62,7 +63,7 @@ const MainContent = ({ onOpenMobileSidebar }) => {
         displayLimit, setDisplayLimit, playlistLimit, setPlaylistLimit, jumpTargetRef, skipDisplayResetRef, scrollPositionsRef,
         currentMushafPage, goToNextPage, goToPrevPage
     } = useQuranData();
-    const { activeAyah, playAyah, closePlayer, playbackContextRef, playbackPlaylistRef, autoScrollEnabled, activeReciter } = useQuranAudio();
+    const { activeAyah, isPlaying, playAyah, closePlayer, playbackContextRef, playbackPlaylistRef, autoScrollEnabled, activeReciter } = useQuranAudio();
 
     const [playlistSearchQuery, setPlaylistSearchQuery] = useState('');
     const [renamingPlaylist, setRenamingPlaylist] = useState(false);
@@ -74,31 +75,100 @@ const MainContent = ({ onOpenMobileSidebar }) => {
     if (viewMode === 'my_notes' || viewMode === 'playlists_list') visitedViewsRef.current[viewMode] = true;
 
     const lastScrolledAyah = useRef(scrollPositionsRef.current.reader > 0 ? activeAyah?.number : null);
+    const prevActiveAyahNumRef = useRef(activeAyah?.number ?? null);
+    const prevAyahChangedFromRef = useRef(null);
     const [showMobileSelect, setShowMobileSelect] = useState(true);
     const lastScrollY = useRef(0);
-    const ticking = useRef(false);
+    const anchorYRef = useRef(0);
+    const lastDirRef = useRef(0);
+    const prevMaxScrollRef = useRef(0);
+
+    useEffect(() => {
+        setShowMobileSelect(!mobileHeaderHidden);
+    }, [mobileHeaderHidden]);
 
     useEffect(() => {
         const mainScroll = document.getElementById('main-scroll');
         if (!mainScroll) return;
 
+        lastScrollY.current = Math.max(0, mainScroll.scrollTop || 0);
+        anchorYRef.current = lastScrollY.current;
+        prevMaxScrollRef.current = Math.max(0, mainScroll.scrollHeight - mainScroll.clientHeight);
+        lastDirRef.current = 0;
+
         const handleScroll = () => {
-            if (!ticking.current) {
-                requestAnimationFrame(() => {
-                    const currentScrollY = mainScroll.scrollTop;
-                    const scrollDelta = currentScrollY - lastScrollY.current;
-                    if (scrollDelta < -10) setShowMobileSelect(true);
-                    else if (scrollDelta > 10) setShowMobileSelect(false);
-                    lastScrollY.current = currentScrollY;
-                    ticking.current = false;
-                });
-                ticking.current = true;
+            const maxScroll = Math.max(0, mainScroll.scrollHeight - mainScroll.clientHeight);
+            const y = Math.max(0, Math.min(mainScroll.scrollTop, maxScroll));
+
+            if (isProgrammaticScrollActive()) {
+                lastScrollY.current = y;
+                anchorYRef.current = y;
+                prevMaxScrollRef.current = maxScroll;
+                lastDirRef.current = 0;
+                return;
             }
+
+            const step = y - lastScrollY.current;
+            const inHeaderGrace = Date.now() < (ignoreHeaderScrollUntilRef?.current || 0);
+            const isBottomClampBounce = step < 0 && maxScroll < prevMaxScrollRef.current - 4 && y >= maxScroll - 8;
+            if (inHeaderGrace && y > 18 && (Math.abs(step) < 12 || isBottomClampBounce)) {
+                lastScrollY.current = y;
+                anchorYRef.current = y;
+                prevMaxScrollRef.current = maxScroll;
+                lastDirRef.current = 0;
+                return;
+            }
+
+            if (Math.abs(step) >= 4) {
+                markUserManualScroll(1500);
+            }
+
+            if (y <= 18) {
+                setShowMobileSelect(true);
+                setMobileHeaderHidden?.(false, { graceMs: 0 });
+                lastScrollY.current = y;
+                anchorYRef.current = y;
+                prevMaxScrollRef.current = maxScroll;
+                lastDirRef.current = 0;
+                return;
+            }
+
+            if (step === 0) {
+                prevMaxScrollRef.current = maxScroll;
+                return;
+            }
+
+            const dir = step > 0 ? 1 : -1;
+            if (dir !== lastDirRef.current) {
+                lastDirRef.current = dir;
+                anchorYRef.current = lastScrollY.current;
+            }
+
+            const run = y - anchorYRef.current;
+            if (dir === 1 && y > 140 && run >= 32) {
+                setShowMobileSelect(false);
+                setMobileHeaderHidden?.(true, { graceMs: 360 });
+                anchorYRef.current = y;
+            } else if (dir === -1 && run <= -12) {
+                setShowMobileSelect(true);
+                setMobileHeaderHidden?.(false, { graceMs: 360 });
+                anchorYRef.current = y;
+            }
+
+            lastScrollY.current = y;
+            prevMaxScrollRef.current = maxScroll;
         };
 
+        const onUserGesture = () => clearProgrammaticScroll();
         mainScroll.addEventListener('scroll', handleScroll, { passive: true });
-        return () => mainScroll.removeEventListener('scroll', handleScroll);
-    }, []);
+        mainScroll.addEventListener('touchstart', onUserGesture, { passive: true });
+        mainScroll.addEventListener('wheel', onUserGesture, { passive: true });
+        return () => {
+            mainScroll.removeEventListener('scroll', handleScroll);
+            mainScroll.removeEventListener('touchstart', onUserGesture);
+            mainScroll.removeEventListener('wheel', onUserGesture);
+        };
+    }, [setMobileHeaderHidden, ignoreHeaderScrollUntilRef]);
 
     useEffect(() => { lastScrolledAyah.current = null; }, [activeSurah?.number]);
 
@@ -138,7 +208,15 @@ const MainContent = ({ onOpenMobileSidebar }) => {
 
     // Auto-scroll to active ayah ONLY inside the view where playback was started (zero cross-view overlap)
     useEffect(() => {
-        if (!activeAyah) return;
+        if (!activeAyah) {
+            prevActiveAyahNumRef.current = null;
+            prevAyahChangedFromRef.current = null;
+            return;
+        }
+        if (prevActiveAyahNumRef.current !== activeAyah.number) {
+            prevAyahChangedFromRef.current = prevActiveAyahNumRef.current;
+            prevActiveAyahNumRef.current = activeAyah.number;
+        }
         const playbackCtx = playbackContextRef.current;
         const viewCtx = viewMode === 'playlist_view' ? 'playlist' : viewMode;
         const playlistMismatch = viewMode === 'playlist_view' && String(playbackPlaylistRef.current?.id) !== String(activePlaylist?.id);
@@ -165,10 +243,12 @@ const MainContent = ({ onOpenMobileSidebar }) => {
             }
         }
         if (activeAyah.number !== lastScrolledAyah.current) {
+            const hadPreviousAyah = prevAyahChangedFromRef.current !== null && prevAyahChangedFromRef.current !== activeAyah.number;
             if (!autoScrollEnabled) {
                 lastScrolledAyah.current = activeAyah.number;
                 return;
             }
+            const isAutoFollow = !!(hadPreviousAyah && isPlaying);
             let cancelled = false;
             let timerId = null;
             let attempts = 0;
@@ -176,7 +256,7 @@ const MainContent = ({ onOpenMobileSidebar }) => {
                 if (cancelled) return;
                 const el = findVisibleAyahElement(activeAyah.number);
                 if (el) {
-                    el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    scrollToAyahElement(el, { behavior: 'smooth', isAutoFollow });
                     lastScrolledAyah.current = activeAyah.number;
                     return;
                 }
@@ -188,7 +268,7 @@ const MainContent = ({ onOpenMobileSidebar }) => {
                 clearTimeout(timerId);
             };
         }
-    }, [activeAyah, displayLimit, playlistLimit, ayahs, viewMode, activeSurah, activePlaylist, autoScrollEnabled, playlistSearchQuery, filteredPlaylistItems]);
+    }, [activeAyah, isPlaying, displayLimit, playlistLimit, ayahs, viewMode, activeSurah, activePlaylist, autoScrollEnabled, playlistSearchQuery, filteredPlaylistItems]);
 
     useEffect(() => {
         if (skipDisplayResetRef?.current) { skipDisplayResetRef.current = false; return; }
@@ -310,7 +390,7 @@ const MainContent = ({ onOpenMobileSidebar }) => {
 
                 {/* Mobile Surah Select + Cüz/Sayfa/Hatim Drawer Trigger */}
                 {!loading && !searching && viewMode === 'reader' && (
-                    <div className={`md:hidden sticky left-0 w-full z-10 bg-white dark:bg-black border-b border-gray-200 dark:border-neutral-800 pt-1 px-2 pb-2 shadow-sm flex gap-1.5 mb-4 rounded-lg transition-transform duration-300 ease-out ${showMobileSelect ? 'translate-y-0 top-0' : '-translate-y-full -top-20 pointer-events-none'}`}>
+                    <div data-testid="mobile-surah-bar" className={`md:hidden sticky left-0 w-full z-10 bg-white dark:bg-black border-b border-gray-200 dark:border-neutral-800 pt-1 px-2 pb-2 shadow-sm flex gap-1.5 mb-4 rounded-lg transition-transform duration-300 ease-out ${showMobileSelect ? 'translate-y-0 top-0' : '-translate-y-full -top-20 pointer-events-none'}`}>
                         <button
                             type="button"
                             onClick={onOpenMobileSidebar}

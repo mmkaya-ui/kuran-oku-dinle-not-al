@@ -2,6 +2,7 @@ import React, { Suspense, lazy, useState, useEffect, useRef, useCallback } from 
 import ReactDOM from 'react-dom/client';
 import { QuranProvider, useQuranPrefs, useQuranToast, useQuranData, useQuranAudio } from './QuranContext.jsx';
 import { UI_SCALES, safeStorage } from './constants.js';
+import { isMobileViewport, registerMobileHeaderHandler } from './scrollUtils.js';
 import { useModalBackHandler } from './useModalBackHandler.js';
 import ErrorBoundary, { ChunkErrorBoundary } from './components/ErrorBoundary.jsx';
 import SurahSidebar from './components/SurahSidebar.jsx';
@@ -123,6 +124,79 @@ const AppContainer = () => {
     const [uiScaleMenuAnchor, setUiScaleMenuAnchor] = useState(null); // null | 'desktop' | 'mobile'
     const desktopUiScaleRef = useRef(null);
     const mobileUiScaleRef = useRef(null);
+    const headerRef = useRef(null);
+    const [mobileHeaderHidden, setMobileHeaderHiddenState] = useState(false);
+    const mobileHeaderHiddenRef = useRef(false);
+    const ignoreHeaderScrollUntilRef = useRef(0);
+
+    const isHeaderPinned = useCallback(() => {
+        if (!isMobileViewport()) return true;
+        if (searchFocused || uiScaleMenuAnchor) return true;
+        if (showHelp || showViewSettings || shareCardAyah || playlistModal || mobileSidebarOpen) return true;
+        const activeEl = document.activeElement;
+        if (activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA') && document.getElementById('quran-root')?.contains(activeEl)) return true;
+        if (document.querySelector('#quran-root [data-testid="wbw-tooltip"], #quran-root [data-testid="bookmark-ribbon-menu"], #quran-root [data-testid="ayah-playlist-menu"], #quran-root [data-testid^="popover-"]')) return true;
+        return false;
+    }, [searchFocused, uiScaleMenuAnchor, showHelp, showViewSettings, shareCardAyah, playlistModal, mobileSidebarOpen]);
+
+    const setMobileHeaderHidden = useCallback((nextHidden, { graceMs = 360 } = {}) => {
+        const resolved = nextHidden ? !isHeaderPinned() : false;
+        if (resolved !== mobileHeaderHiddenRef.current) {
+            mobileHeaderHiddenRef.current = resolved;
+            setMobileHeaderHiddenState(resolved);
+            if (graceMs > 0) {
+                ignoreHeaderScrollUntilRef.current = Math.max(
+                    ignoreHeaderScrollUntilRef.current,
+                    Date.now() + graceMs
+                );
+            }
+        } else if (graceMs > 0 && resolved) {
+            ignoreHeaderScrollUntilRef.current = Math.max(
+                ignoreHeaderScrollUntilRef.current,
+                Date.now() + graceMs
+            );
+        }
+    }, [isHeaderPinned]);
+
+    useEffect(() => registerMobileHeaderHandler(setMobileHeaderHidden), [setMobileHeaderHidden]);
+
+    useEffect(() => {
+        const el = headerRef.current;
+        if (!el) return;
+        const updateHeightVar = () => {
+            const h = el.offsetHeight;
+            if (h > 0) el.style.setProperty('--quran-header-h', `${h}px`);
+        };
+        updateHeightVar();
+        let ro = null;
+        if (typeof ResizeObserver === 'function') {
+            ro = new ResizeObserver(updateHeightVar);
+            ro.observe(el);
+        }
+        window.addEventListener('resize', updateHeightVar, { passive: true });
+        return () => {
+            ro?.disconnect();
+            window.removeEventListener('resize', updateHeightVar);
+        };
+    }, [uiScale, viewMode]);
+
+    useEffect(() => {
+        if (searchFocused || uiScaleMenuAnchor) {
+            setMobileHeaderHidden(false, { graceMs: 0 });
+        }
+    }, [searchFocused, uiScaleMenuAnchor, setMobileHeaderHidden]);
+
+    useEffect(() => {
+        setMobileHeaderHidden(false, { graceMs: 0 });
+    }, [viewMode, setMobileHeaderHidden]);
+
+    useEffect(() => {
+        const onResize = () => {
+            if (!isMobileViewport()) setMobileHeaderHidden(false, { graceMs: 0 });
+        };
+        window.addEventListener('resize', onResize, { passive: true });
+        return () => window.removeEventListener('resize', onResize);
+    }, [setMobileHeaderHidden]);
 
     const closeUiScaleMenu = useCallback(() => setUiScaleMenuAnchor(null), []);
     const { closeWithoutHistoryBack: closeUiScaleWithoutBack } = useModalBackHandler(
@@ -303,7 +377,13 @@ const AppContainer = () => {
                 </Suspense>
             </ChunkErrorBoundary>
 
-            <header className="bg-emerald-700 dark:bg-emerald-900 text-white px-2 sm:px-4 pb-2 shadow-lg z-20 sticky top-0 border-b border-transparent dark:border-emerald-800">
+            <header
+                ref={headerRef}
+                onFocusCapture={() => setMobileHeaderHidden(false, { graceMs: 0 })}
+                className={`bg-emerald-700 dark:bg-emerald-900 text-white px-2 sm:px-4 pb-2 shadow-lg z-20 sticky top-0 border-b border-transparent dark:border-emerald-800 ${
+                    mobileHeaderHidden ? 'quran-header-hidden' : ''
+                }`}
+            >
                 <div className="max-w-md md:max-w-xl mx-auto relative pt-2">
                     <div className="mb-2 flex items-center justify-between gap-1">
                         <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
@@ -317,6 +397,7 @@ const AppContainer = () => {
                                     <button
                                         type="button"
                                         onClick={() => {
+                                            setMobileHeaderHidden(false, { graceMs: 0 });
                                             if (viewMode === 'reader') document.getElementById('main-scroll')?.scrollTo({ top: 0, behavior: 'smooth' });
                                             else navigate('reader');
                                         }}
@@ -530,6 +611,7 @@ const AppContainer = () => {
                         <button
                             aria-current={viewMode === 'reader' ? 'page' : undefined}
                             onClick={() => {
+                                setMobileHeaderHidden(false, { graceMs: 0 });
                                 if (viewMode === 'reader') document.getElementById('main-scroll')?.scrollTo({ top: 0, behavior: 'smooth' });
                                 else navigate('reader');
                             }}
@@ -540,6 +622,7 @@ const AppContainer = () => {
                         <button
                             aria-current={viewMode === 'my_notes' ? 'page' : undefined}
                             onClick={() => {
+                                setMobileHeaderHidden(false, { graceMs: 0 });
                                 if (viewMode === 'my_notes') document.getElementById('main-scroll')?.scrollTo({ top: 0, behavior: 'smooth' });
                                 else navigate('my_notes');
                             }}
@@ -550,6 +633,7 @@ const AppContainer = () => {
                         <button
                             aria-current={(viewMode === 'playlists_list' || viewMode === 'playlist_view') ? 'page' : undefined}
                             onClick={() => {
+                                setMobileHeaderHidden(false, { graceMs: 0 });
                                 if (viewMode === 'playlists_list') {
                                     document.getElementById('main-scroll')?.scrollTo({ top: 0, behavior: 'smooth' });
                                 } else if (viewMode === 'playlist_view') {
@@ -572,7 +656,12 @@ const AppContainer = () => {
             <div className="flex flex-1 overflow-hidden relative">
                 <SurahSidebar mobileOpen={mobileSidebarOpen} onCloseMobile={() => setMobileSidebarOpen(false)} />
                 <div className="flex-1 flex flex-col relative overflow-hidden">
-                    <MainContent onOpenMobileSidebar={() => setMobileSidebarOpen(true)} />
+                    <MainContent
+                        onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
+                        mobileHeaderHidden={mobileHeaderHidden}
+                        setMobileHeaderHidden={setMobileHeaderHidden}
+                        ignoreHeaderScrollUntilRef={ignoreHeaderScrollUntilRef}
+                    />
                     <PlayerBar />
 
                     {/* Toast anchored INSIDE content area (mathematically ALWAYS below sticky header — zero header overlap!) */}

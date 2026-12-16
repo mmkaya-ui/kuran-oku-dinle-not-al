@@ -13,6 +13,7 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { bigCache } from '../lib/storage.js';
 import { suspendWakeLockForSleep } from '../lib/wakeLock.js';
+import { requestMobileHeaderHidden } from './scrollUtils.js';
 import {
     API_BASE,
     AUDIO_CACHE_NAME,
@@ -252,6 +253,7 @@ export function useQuranAudio({ prefs, data }) {
         }
         setIsPlaying(false);
         stopKeepAlive();
+        requestMobileHeaderHidden(false, { graceMs: 0 });
         if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
         if (toastMsg) showToast(toastMsg);
     }, [stopKeepAlive, showToast]);
@@ -1567,6 +1569,7 @@ export function useQuranAudio({ prefs, data }) {
                 isPlayingRef.current = false;
                 stopKeepAlive();
                 audio.pause();
+                requestMobileHeaderHidden(false, { graceMs: 0 });
                 if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
             }
             return;
@@ -2186,6 +2189,7 @@ export function useQuranAudio({ prefs, data }) {
         playbackQueueRef.current = [];
         setPlaybackSource({ context: 'reader', playlistId: null });
         if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'none';
+        requestMobileHeaderHidden(false, { graceMs: 360 });
     }, [autoPlayAfterLoadRef, stopKeepAlive, clearHifzRange, cancelSleepTimer]);
 
     const closePlayer = resetAudioEngine;

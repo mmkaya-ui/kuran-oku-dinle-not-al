@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useQuranData, useQuranAudio } from '../QuranContext.jsx';
 import { AYAH_COUNTS, RECITERS, findVisibleAyahElement, formatTime, safeStorage } from '../constants.js';
 import { getRemainingSleepSeconds } from '../sleepTimerUtils.js';
+import { scrollToAyahElement, requestMobileHeaderHidden } from '../scrollUtils.js';
 import { useModalBackHandler } from '../useModalBackHandler.js';
 
 const PlayerBar = () => {
@@ -39,6 +40,12 @@ const PlayerBar = () => {
     useEffect(() => {
         if (!isPlayerOpen || !activeAyah) setOpenPanel(null);
     }, [isPlayerOpen, activeAyah]);
+
+    useEffect(() => {
+        if (openPanel && isPlayerOpen && activeAyah) {
+            requestMobileHeaderHidden(false, { graceMs: 0 });
+        }
+    }, [openPanel, isPlayerOpen, activeAyah]);
 
     // Viewport-wide outside-click dismissal (works identically on desktop where md:-translate-x-1/2 transforms the bar!)
     useEffect(() => {
@@ -166,7 +173,7 @@ const PlayerBar = () => {
             const tryScroll = () => {
                 scrollRetryTimerRef.current = null;
                 const el = findVisibleAyahElement(activeAyah.number);
-                if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); return; }
+                if (el) { scrollToAyahElement(el, { behavior: 'smooth', isAutoFollow: false }); return; }
                 if (++attempts < 15) scrollRetryTimerRef.current = setTimeout(tryScroll, 100);
             };
             scrollRetryTimerRef.current = setTimeout(tryScroll, needsViewChange ? 150 : 50);

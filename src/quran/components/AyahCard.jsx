@@ -15,6 +15,7 @@ import {
     viewToPlaybackContext
 } from '../constants.js';
 import { getSajdahLabel } from '../sajdahAndCollections.js';
+import { markProgrammaticScroll } from '../scrollUtils.js';
 import { stripBismillahPrefix } from '../tajweedParser.js';
 import ArabicVerseText from './ArabicVerseText.jsx';
 import { renderHighlightedText } from './HighlightText.jsx';
@@ -70,6 +71,7 @@ const AyahCard = React.memo(({ ayahData, context, playbackQueue, highlightTerms 
             requestAnimationFrame(() => {
                 const rect = noteRef.current.getBoundingClientRect();
                 if (rect.top < 0 || rect.bottom > window.innerHeight) {
+                    markProgrammaticScroll(250);
                     noteRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
                 }
             });
@@ -204,8 +206,11 @@ const AyahCard = React.memo(({ ayahData, context, playbackQueue, highlightTerms 
     const [showModal, setShowModal] = useState(false);
     const [showBookmarkMenu, setShowBookmarkMenu] = useState(false);
     const [newPlaylist, setNewPlaylist] = useState('');
-    const closeModal = useCallback(() => { setShowModal(false); setNewPlaylist(''); }, []);
-    const closeBookmarkMenu = useCallback(() => setShowBookmarkMenu(false), []);
+    const closeModal = useCallback(() => { markProgrammaticScroll(60); setShowModal(false); setNewPlaylist(''); }, []);
+    const closeBookmarkMenu = useCallback(() => {
+        markProgrammaticScroll(60);
+        setShowBookmarkMenu(false);
+    }, []);
 
     useEffect(() => {
         if (!showModal && !showBookmarkMenu) return;
@@ -491,7 +496,7 @@ const AyahCard = React.memo(({ ayahData, context, playbackQueue, highlightTerms 
 
                     {/* Mini Playlist Popover */}
                     {showModal && (
-                        <div className="absolute right-0 top-9 z-50 w-48 max-w-[calc(100vw-2rem)] bg-white dark:bg-black rounded-lg shadow-xl border border-gray-200 dark:border-neutral-800 p-2 fade-in">
+                        <div data-testid="ayah-playlist-menu" className="absolute right-0 top-9 z-50 w-48 max-w-[calc(100vw-2rem)] bg-white dark:bg-black rounded-lg shadow-xl border border-gray-200 dark:border-neutral-800 p-2 fade-in">
                                 <div className="flex justify-between items-center mb-2 pb-2 border-b dark:border-neutral-800">
                                     <span className="text-xs font-bold dark:text-slate-100">Listeye Ekle</span>
                                     <button onClick={closeModal} aria-label="Listeye ekle menüsünü kapat"><i className="fa-solid fa-xmark text-gray-400 dark:text-slate-400"></i></button>
@@ -556,7 +561,7 @@ const AyahCard = React.memo(({ ayahData, context, playbackQueue, highlightTerms 
             {/* Body */}
             <div className="p-5 sm:p-6">
                 {viewPrefs.showArabic && (
-                    <div className="text-right mb-6 leading-loose" dir="rtl">
+                    <div data-ayah-section="arabic" className="text-right mb-6 leading-loose" dir="rtl">
                         <div className="space-y-2">
                             {bismillahShown && (
                                 <div className="text-center mb-6 font-arabic text-emerald-600 dark:text-emerald-400 opacity-80" style={{ fontFamily: arabicFontFamily, fontSize: `${fontSize * 1.8}px` }}>
@@ -591,7 +596,7 @@ const AyahCard = React.memo(({ ayahData, context, playbackQueue, highlightTerms 
                 )}
 
                 {viewPrefs.showTransliteration && (
-                    <div className="mb-6 p-3 bg-slate-50 dark:bg-gray-800/60 rounded-lg border-l-4 border-slate-300 dark:border-gray-500">
+                    <div data-ayah-section="transliteration" className="mb-6 p-3 bg-slate-50 dark:bg-gray-800/60 rounded-lg border-l-4 border-slate-300 dark:border-gray-500">
                         <h3 className="text-xs sm:text-[0.8125rem] uppercase tracking-wider text-slate-500 dark:text-slate-300 mb-1 font-bold">Türkçe Okunuş</h3>
                         <p className="italic text-slate-600 dark:text-slate-200" style={{ fontSize: `${fontSize - 2}px` }}>
                             {highlightTerms?.length ? renderHighlightedText(ayahData.transliteration, highlightTerms, 'tr') : ayahData.transliteration}
@@ -602,7 +607,7 @@ const AyahCard = React.memo(({ ayahData, context, playbackQueue, highlightTerms 
                 {primaryTranslations.length > 0 && (
                     <div className="grid grid-cols-1 gap-4">
                         {featuredPrimary && (
-                            <div className="p-4 rounded-lg bg-emerald-50/50 dark:bg-emerald-900/10 border border-emerald-100 dark:border-emerald-900/30">
+                            <div data-ayah-section="first-meal" className="p-4 rounded-lg bg-emerald-50/50 dark:bg-emerald-900/10 border border-emerald-100 dark:border-emerald-900/30">
                                 <h3 className="text-xs sm:text-[0.8125rem] font-bold text-emerald-700 dark:text-emerald-500 mb-2 flex items-center gap-1">{featuredPrimary.label}</h3>
                                 <p className="text-slate-800 dark:text-slate-200 leading-relaxed" style={{ fontSize: `${fontSize}px` }}>
                                     {renderTextWithMarkers(ayahData.diyanet)}
@@ -611,8 +616,8 @@ const AyahCard = React.memo(({ ayahData, context, playbackQueue, highlightTerms 
                         )}
                         {gridPrimary.length > 0 && (
                             <div className={`grid grid-cols-1 ${gridPrimary.length > 1 ? 'md:grid-cols-2' : ''} gap-4`}>
-                                {gridPrimary.map(t => (
-                                    <div key={t.key} className="p-4 rounded-lg bg-slate-50 dark:bg-gray-800/60 border border-slate-100 dark:border-neutral-700">
+                                {gridPrimary.map((t, idx) => (
+                                    <div key={t.key} data-ayah-section={!featuredPrimary && idx === 0 ? 'first-meal' : undefined} className="p-4 rounded-lg bg-slate-50 dark:bg-gray-800/60 border border-slate-100 dark:border-neutral-700">
                                         <h3 className="text-xs sm:text-[0.8125rem] font-bold text-slate-500 dark:text-slate-300 mb-2">{t.label}</h3>
                                         <p className="text-slate-600 dark:text-slate-200 leading-relaxed" style={{ fontSize: `${fontSize - 1}px` }}>
                                             {highlightTerms?.length ? renderHighlightedText(ayahData[t.key], highlightTerms, t.key) : ayahData[t.key]}
