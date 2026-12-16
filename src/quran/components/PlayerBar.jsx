@@ -289,13 +289,13 @@ const PlayerBar = () => {
                 role="region"
                 aria-label="Ses çalar"
                 data-testid="player-compact"
-                className="absolute bottom-2 left-2 right-2 md:left-1/2 md:right-auto transform md:-translate-x-1/2 md:w-[min(94vw,34rem)] bg-white/95 dark:bg-black/95 backdrop-blur-md border border-emerald-500/35 shadow-[0_6px_24px_rgb(0,0,0,0.14)] rounded-2xl overflow-hidden z-50 transition-all duration-200 pb-[env(safe-area-inset-bottom)]"
+                className="absolute bottom-2 left-2 right-2 md:left-1/2 md:right-auto transform md:-translate-x-1/2 md:w-[min(94vw,36rem)] bg-white/95 dark:bg-black/95 backdrop-blur-md border border-emerald-500/35 shadow-[0_6px_24px_rgb(0,0,0,0.14)] rounded-2xl overflow-hidden z-50 transition-all duration-200 pb-[env(safe-area-inset-bottom)]"
             >
                 <div className="w-full h-0.5 bg-gray-200 dark:bg-neutral-800">
                     <div className="h-full bg-emerald-600 transition-[width] duration-150" style={{ width: `${progressPct}%` }} />
                 </div>
 
-                <div className="flex items-center justify-between gap-1.5 px-2.5 py-1.5">
+                <div className="flex items-center justify-between gap-2.5 px-2.5 sm:px-3.5 py-2">
                     <button
                         type="button"
                         onClick={scrollToActiveAyah}
@@ -316,48 +316,53 @@ const PlayerBar = () => {
                         )}
                     </button>
 
-                    <div className="flex items-center gap-1 shrink-0">
-                        <button
-                            type="button"
-                            onClick={playPrev}
-                            aria-label="Önceki ayet"
-                            className="w-8 h-8 rounded-full bg-gray-100 dark:bg-neutral-800 text-gray-600 dark:text-slate-200 hover:text-emerald-600 flex items-center justify-center active:scale-95 transition-colors"
-                        >
-                            <i className="fa-solid fa-backward-step text-xs"></i>
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => playAyah(activeAyah, { fromPlayer: true })}
-                            aria-label={isPlaying ? 'Dur' : 'Oynat'}
-                            className="w-9 h-9 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white flex items-center justify-center shadow-md active:scale-90 transition-transform"
-                        >
-                            {isPlaying ? <i className="fa-solid fa-pause text-xs"></i> : <i className="fa-solid fa-play text-xs ml-0.5"></i>}
-                        </button>
-                        <button
-                            type="button"
-                            onClick={playNext}
-                            aria-label="Sonraki ayet"
-                            className="w-8 h-8 rounded-full bg-gray-100 dark:bg-neutral-800 text-gray-600 dark:text-slate-200 hover:text-emerald-600 flex items-center justify-center active:scale-95 transition-colors"
-                        >
-                            <i className="fa-solid fa-forward-step text-xs"></i>
-                        </button>
-                        <button
-                            type="button"
-                            onClick={toggleCompact}
-                            aria-label="Oynatıcıyı genişlet"
-                            title="Genişlet"
-                            className="w-7 h-7 rounded-full bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-100 flex items-center justify-center transition-colors ml-0.5"
-                        >
-                            <i className="fa-solid fa-chevron-up text-xs"></i>
-                        </button>
-                        <button
-                            type="button"
-                            onClick={closePlayer}
-                            aria-label="Çaları kapat"
-                            className="w-7 h-7 rounded-full bg-red-50 dark:bg-red-950/40 text-red-500 hover:bg-red-100 flex items-center justify-center transition-colors"
-                        >
-                            <i className="fa-solid fa-xmark text-xs"></i>
-                        </button>
+                    <div className="flex items-center shrink-0">
+                        <div className="flex items-center gap-2 sm:gap-2.5">
+                            <button
+                                type="button"
+                                onClick={playPrev}
+                                aria-label="Önceki ayet"
+                                className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-gray-100 dark:bg-neutral-800 text-gray-600 dark:text-slate-200 hover:text-emerald-600 flex items-center justify-center active:scale-95 transition-colors"
+                            >
+                                <i className="fa-solid fa-backward-step text-xs"></i>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => playAyah(activeAyah, { fromPlayer: true })}
+                                aria-label={isPlaying ? 'Dur' : 'Oynat'}
+                                className="w-10 h-10 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white flex items-center justify-center shadow-md active:scale-90 transition-transform"
+                            >
+                                {isPlaying ? <i className="fa-solid fa-pause text-sm"></i> : <i className="fa-solid fa-play text-sm ml-0.5"></i>}
+                            </button>
+                            <button
+                                type="button"
+                                onClick={playNext}
+                                aria-label="Sonraki ayet"
+                                className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-gray-100 dark:bg-neutral-800 text-gray-600 dark:text-slate-200 hover:text-emerald-600 flex items-center justify-center active:scale-95 transition-colors"
+                            >
+                                <i className="fa-solid fa-forward-step text-xs"></i>
+                            </button>
+                        </div>
+
+                        <div className="flex items-center gap-2 sm:gap-2.5 pl-2 sm:pl-2.5 ml-1.5 sm:ml-2 border-l border-gray-200 dark:border-neutral-800">
+                            <button
+                                type="button"
+                                onClick={toggleCompact}
+                                aria-label="Oynatıcıyı genişlet"
+                                title="Genişlet"
+                                className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-100 flex items-center justify-center transition-colors"
+                            >
+                                <i className="fa-solid fa-chevron-up text-xs"></i>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={closePlayer}
+                                aria-label="Çaları kapat"
+                                className="w-8 h-8 sm:w-9 sm:h-9 rounded-full bg-red-50 dark:bg-red-950/40 text-red-500 hover:bg-red-100 flex items-center justify-center transition-colors"
+                            >
+                                <i className="fa-solid fa-xmark text-xs"></i>
+                            </button>
+                        </div>
                     </div>
                 </div>
             </div>
