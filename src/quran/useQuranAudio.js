@@ -34,7 +34,8 @@ import {
     computeSurahResumeSec,
     isPrematureSurahEnded,
     isUnexpectedResetToStart,
-    parseSurahAudioSegments
+    parseSurahAudioSegments,
+    sanitizeSurahSegments
 } from './audioRecoveryUtils.js';
 
 export function useQuranAudio({ prefs, data }) {
@@ -366,12 +367,26 @@ export function useQuranAudio({ prefs, data }) {
             try {
                 const cached = await bigCache.get(cacheKey);
                 if (cached && cached.audioUrl && Array.isArray(cached.segments) && cached.segments.length > 0) {
-                    setBoundedMapEntry(surahAudioMetaMapRef.current, mapKey, cached, 15);
-                    return cached;
+                    const sanitizedMeta = { ...cached, segments: sanitizeSurahSegments(cached.segments) };
+                    setBoundedMapEntry(surahAudioMetaMapRef.current, mapKey, sanitizedMeta, 15);
+                    return sanitizedMeta;
                 }
             } catch {}
 
-            if (!navigator.onLine) return null;
+            if (!navigator.onLine) {
+                try {
+                    const legacyV4Key = `surah_audio_meta_v4_${rId}_${sNum}`;
+                    const legacyCached = await bigCache.get(legacyV4Key);
+                    if (legacyCached && legacyCached.audioUrl && Array.isArray(legacyCached.segments) && legacyCached.segments.length > 0) {
+                        const migratedMeta = { ...legacyCached, segments: sanitizeSurahSegments(legacyCached.segments) };
+                        setBoundedMapEntry(surahAudioMetaMapRef.current, mapKey, migratedMeta, 15);
+                        bigCache.set(cacheKey, migratedMeta).catch(() => {});
+                        bigCache.remove(legacyV4Key).catch(() => {});
+                        return migratedMeta;
+                    }
+                } catch {}
+                return null;
+            }
 
             try {
                 const res = await fetchWithRetry(`https://api.quran.com/api/v4/chapter_recitations/${rId}/${sNum}?segments=true`, {}, 2, 500);
@@ -383,6 +398,7 @@ export function useQuranAudio({ prefs, data }) {
                     setBoundedMapEntry(surahAudioMetaMapRef.current, mapKey, meta, 15);
                     bigCache.set(cacheKey, meta).catch(() => {});
                     bigCache.remove(`surah_audio_meta_v3_${rId}_${sNum}`).catch(() => {});
+                    bigCache.remove(`surah_audio_meta_v4_${rId}_${sNum}`).catch(() => {});
                     return meta;
                 }
             } catch (e) {

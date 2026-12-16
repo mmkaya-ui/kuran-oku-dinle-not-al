@@ -4,7 +4,8 @@ import {
     computeWordFollowScrollTarget,
     markUserManualScroll,
     isUserManualScrollRecent,
-    clearUserManualScroll
+    clearUserManualScroll,
+    isAnomalousWordJump
 } from '../../src/quran/scrollUtils.js';
 
 describe('scrollUtils — viewport-aware ayah & word scroll math', () => {
@@ -181,5 +182,16 @@ describe('scrollUtils — viewport-aware ayah & word scroll math', () => {
         expect(isUserManualScrollRecent()).toBe(true);
         clearUserManualScroll();
         expect(isUserManualScrollRecent()).toBe(false);
+    });
+
+    it('detects anomalous continuous-playback word jumps while allowing intentional seeks and breath repeats', () => {
+        // Sudden glitch from word 34 -> 118 within 0.8s continuous playback must be suppressed
+        expect(isAnomalousWordJump({ prevWordIdx: 34, nextWordIdx: 118, deltaTimeSec: 0.8 })).toBe(true);
+        // Large time seek (e.g. audio scrubbing 36.6s forward from word 12 to 190) must be allowed immediately
+        expect(isAnomalousWordJump({ prevWordIdx: 12, nextWordIdx: 190, deltaTimeSec: 36.6 })).toBe(false);
+        // Explicit click/tap seek to a word must be allowed immediately regardless of deltaTimeSec
+        expect(isAnomalousWordJump({ prevWordIdx: 120, nextWordIdx: 12, deltaTimeSec: 0.2, isExplicitSeek: true })).toBe(false);
+        // Genuine reciter breath-pause repetition (48 -> 43) stays well below maxStepWords
+        expect(isAnomalousWordJump({ prevWordIdx: 48, nextWordIdx: 43, deltaTimeSec: 0.9 })).toBe(false);
     });
 });

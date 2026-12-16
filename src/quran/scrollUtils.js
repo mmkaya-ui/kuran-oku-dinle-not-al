@@ -287,6 +287,20 @@ export function scrollToAyahElement(el, { behavior = 'smooth', isAutoFollow = fa
     return targetTop;
 }
 
+export function isAnomalousWordJump({
+    prevWordIdx,
+    nextWordIdx,
+    deltaTimeSec = 0,
+    isExplicitSeek = false,
+    maxStepWords = 12,
+    seekTimeThresholdSec = 2.5
+} = {}) {
+    if (isExplicitSeek) return false;
+    if (!Number.isFinite(prevWordIdx) || !Number.isFinite(nextWordIdx)) return false;
+    if (Math.abs(deltaTimeSec) >= seekTimeThresholdSec) return false;
+    return Math.abs(nextWordIdx - prevWordIdx) > maxStepWords;
+}
+
 export function scrollActiveWordIntoView(wordEl, { behavior = 'smooth' } = {}) {
     if (!wordEl || typeof document === 'undefined') return false;
     if (isProgrammaticScrollActive() || isUserManualScrollRecent()) return false;

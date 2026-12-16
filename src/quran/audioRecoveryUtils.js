@@ -11,7 +11,59 @@
  *      exact current timestamp / ayah.
  */
 
-export const SURAH_AUDIO_META_CACHE_PREFIX = 'surah_audio_meta_v4_';
+export const SURAH_AUDIO_META_CACHE_PREFIX = 'surah_audio_meta_v5_';
+
+/**
+ * Repairs isolated 1-word and 2-word forced-alignment glitches in Quran.com segment tuples
+ * (e.g. Bakara 282 `34 -> 118 -> 36`) while preserving genuine breath-pause repetitions.
+ */
+export function sanitizeWordSegments(words) {
+    if (!Array.isArray(words)) return [];
+    const out = words.map(seg => (Array.isArray(seg) ? [...seg] : seg));
+    const n = out.length;
+    if (n < 3) return out;
+
+    // Pass 1: single-segment spike (e.g. 34 -> 118 -> 36, 7 -> 58 -> 9, 27 -> 8 -> 29)
+    for (let i = 1; i <= n - 2; i++) {
+        const prev = out[i - 1][0];
+        const cur = out[i][0];
+        const next = out[i + 1][0];
+        if (Math.abs(next - prev) <= 4 && Math.min(Math.abs(cur - prev), Math.abs(cur - next)) >= 4) {
+            out[i][0] = next > prev + 1 ? Math.round((prev + next) / 2) : (next >= prev ? next : prev);
+        }
+    }
+
+    // Pass 2: double-segment spike (e.g. 45 -> 22 -> 23 -> 48, 12 -> 52 -> 53 -> 13)
+    for (let i = 1; i <= n - 3; i++) {
+        const prev = out[i - 1][0];
+        const cur1 = out[i][0];
+        const cur2 = out[i + 1][0];
+        const next = out[i + 2][0];
+        if (
+            Math.abs(next - prev) <= 5
+            && Math.min(Math.abs(cur1 - prev), Math.abs(cur1 - next)) >= 4
+            && Math.min(Math.abs(cur2 - prev), Math.abs(cur2 - next)) >= 4
+        ) {
+            out[i][0] = Math.round(prev + (next - prev) / 3);
+            out[i + 1][0] = Math.round(prev + (2 * (next - prev)) / 3);
+        }
+    }
+
+    // Pass 3: boundary outlier
+    if (out[1][0] <= 3 && out[2][0] <= 4 && out[0][0] >= out[1][0] + 6) {
+        out[0][0] = 1;
+    }
+    if (Math.abs(out[n - 2][0] - out[n - 3][0]) <= 3 && Math.abs(out[n - 1][0] - out[n - 2][0]) >= 6) {
+        out[n - 1][0] = out[n - 2][0] + 1;
+    }
+
+    return out;
+}
+
+export function sanitizeSurahSegments(segments) {
+    if (!Array.isArray(segments)) return [];
+    return segments.map(seg => (seg && Array.isArray(seg.words) ? { ...seg, words: sanitizeWordSegments(seg.words) } : seg));
+}
 
 /**
  * Normalizes Quran.com v4 chapter_recitations timestamps into clean 1-based ayah segments
@@ -22,7 +74,7 @@ export function parseSurahAudioSegments(rawTimestamps) {
     const segments = rawTimestamps
         .map((t, idx) => {
             const parsedAyahNum = t.verse_key ? parseInt(String(t.verse_key).split(':')[1], 10) : (idx + 1);
-            const words = Array.isArray(t.segments)
+            const rawWords = Array.isArray(t.segments)
                 ? t.segments
                     .filter(seg => Array.isArray(seg) && seg.length >= 3)
                     .map(([wIdx, sMs, eMs]) => [Number(wIdx), Number(sMs) / 1000, Number(eMs) / 1000])
@@ -33,7 +85,7 @@ export function parseSurahAudioSegments(rawTimestamps) {
                 ayahNum: parsedAyahNum || (idx + 1),
                 from: (t.timestamp_from || 0) / 1000,
                 to: (t.timestamp_to || 0) / 1000,
-                words
+                words: sanitizeWordSegments(rawWords)
             };
         })
         .sort((a, b) => a.ayahNum - b.ayahNum);

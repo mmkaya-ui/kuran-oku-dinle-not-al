@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useQuranPrefs, useQuranData, useQuranAudio } from '../QuranContext.jsx';
 import { getArabicFontMeta } from '../constants.js';
-import { markProgrammaticScroll, scrollActiveWordIntoView } from '../scrollUtils.js';
+import { isAnomalousWordJump, markProgrammaticScroll, scrollActiveWordIntoView } from '../scrollUtils.js';
 import { findActiveWordIndex, splitVerseIntoWords } from '../tajweedParser.js';
 
 /**
@@ -45,6 +45,17 @@ const ArabicVerseText = React.memo(({
     const mountedRef = useRef(true);
     const wbwReqIdRef = useRef(0);
     const verseRootRef = useRef(null);
+    const lastCoherentWordRef = useRef(null);
+    const lastScrollAudioTimeRef = useRef(null);
+    const anomalyClusterRef = useRef({ lastIdx: null, streak: 0 });
+    const explicitSeekUntilRef = useRef(0);
+
+    useEffect(() => {
+        lastCoherentWordRef.current = null;
+        lastScrollAudioTimeRef.current = null;
+        anomalyClusterRef.current = { lastIdx: null, streak: 0 };
+        explicitSeekUntilRef.current = 0;
+    }, [isActive, surahNumber, numberInSurah]);
 
     useEffect(() => () => { mountedRef.current = false; }, []);
 
@@ -116,8 +127,34 @@ const ArabicVerseText = React.memo(({
     useEffect(() => {
         if (!isActive || !isPlaying || !autoScrollEnabled || activeWordIdx == null) return;
         const wordEl = verseRootRef.current?.querySelector(`[data-word-index="${activeWordIdx}"]`);
-        if (wordEl) scrollActiveWordIntoView(wordEl, { behavior: 'smooth' });
-    }, [activeWordIdx, isActive, isPlaying, autoScrollEnabled]);
+        if (!wordEl) return;
+
+        const rawTime = audioRef?.current?.currentTime;
+        const curTime = Number.isFinite(rawTime) ? rawTime : null;
+        const deltaTimeSec = (curTime !== null && Number.isFinite(lastScrollAudioTimeRef.current))
+            ? Math.abs(curTime - lastScrollAudioTimeRef.current)
+            : 0;
+        const isExplicitSeek = Date.now() <= explicitSeekUntilRef.current;
+
+        if (isAnomalousWordJump({
+            prevWordIdx: lastCoherentWordRef.current,
+            nextWordIdx: activeWordIdx,
+            deltaTimeSec,
+            isExplicitSeek
+        })) {
+            const cluster = anomalyClusterRef.current;
+            const nextStreak = (cluster.lastIdx != null && Math.abs(activeWordIdx - cluster.lastIdx) <= 4)
+                ? cluster.streak + 1
+                : 1;
+            anomalyClusterRef.current = { lastIdx: activeWordIdx, streak: nextStreak };
+            if (nextStreak < 4) return;
+        }
+
+        anomalyClusterRef.current = { lastIdx: null, streak: 0 };
+        lastCoherentWordRef.current = activeWordIdx;
+        if (curTime !== null) lastScrollAudioTimeRef.current = curTime;
+        scrollActiveWordIntoView(wordEl, { behavior: 'smooth' });
+    }, [activeWordIdx, isActive, isPlaying, autoScrollEnabled, audioRef]);
 
     const handleWordClick = async (e, wordIndex, isBlurred) => {
         // 1. In Ezber Testi blur mode, first tap reveals the hidden word
@@ -134,6 +171,7 @@ const ArabicVerseText = React.memo(({
         // 2. While active audio is playing, tap seeks directly to that word
         if (isActive && isPlaying && wordHighlightEnabled) {
             e.stopPropagation();
+            explicitSeekUntilRef.current = Date.now() + 1500;
             seekToWord?.(surahNumber, numberInSurah, wordIndex);
             return;
         }

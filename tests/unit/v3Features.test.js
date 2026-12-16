@@ -18,7 +18,9 @@ import {
     computeSurahResumeSec,
     isPrematureSurahEnded,
     isUnexpectedResetToStart,
-    parseSurahAudioSegments
+    parseSurahAudioSegments,
+    sanitizeWordSegments,
+    sanitizeSurahSegments
 } from '../../src/quran/audioRecoveryUtils.js';
 import { analyzeQuranQuery } from '../../src/quran/constants.js';
 
@@ -371,5 +373,49 @@ describe('v3 — background / lockscreen audio recovery guards', () => {
         expect(analyzeQuranQuery('bakara: sabır')).toMatchObject({ type: 'search', scopedSurahId: 2, terms: ['sabir'] });
         expect(analyzeQuranQuery('namaz 3').type).toBe('search');
         expect(analyzeQuranQuery('fatiha 0').type).toBe('search');
+    });
+
+    it('repairs single-word and double-word Quran.com glitches while preserving breath-pause repeats', () => {
+        // Real Bakara 282 (Afasi/Satri: 34 -> 118 -> 36), Nisa 102 (7 -> 58 -> 9), Nur 35 (27 -> 8 -> 29)
+        const bakara282Input = [
+            [34, 7002.365, 7003.555],
+            [118, 7003.585, 7004.785],
+            [36, 7004.785, 7005.245]
+        ];
+        const bakara282Repaired = sanitizeWordSegments(bakara282Input);
+        expect(bakara282Repaired).toEqual([
+            [34, 7002.365, 7003.555],
+            [35, 7003.585, 7004.785],
+            [36, 7004.785, 7005.245]
+        ]);
+        // Non-mutating check
+        expect(bakara282Input[1][0]).toBe(118);
+
+        expect(sanitizeWordSegments([[7, 10, 11], [58, 11, 12], [9, 12, 13]]).map(w => w[0])).toEqual([7, 8, 9]);
+        expect(sanitizeWordSegments([[27, 20, 21], [8, 21, 22], [29, 22, 23]]).map(w => w[0])).toEqual([27, 28, 29]);
+
+        // Double-word spikes: Bakara 213 (45 -> 22 -> 23 -> 48), Satri Nisa 102 (12 -> 52 -> 53 -> 13)
+        expect(sanitizeWordSegments([
+            [45, 1, 2], [22, 2, 3], [23, 3, 4], [48, 4, 5]
+        ]).map(w => w[0])).toEqual([45, 46, 47, 48]);
+        expect(sanitizeWordSegments([
+            [12, 1, 2], [52, 2, 3], [53, 3, 4], [13, 4, 5]
+        ]).map(w => w[0])).toEqual([12, 12, 13, 13]);
+
+        // Genuine breath-pause repeat (Sudeys Bakara 282: 47 -> 48 -> 43..49) must stay untouched
+        const breathRepeat = [47, 48, 43, 44, 45, 46, 47, 48, 49].map((idx, i) => [idx, i, i + 1]);
+        expect(sanitizeWordSegments(breathRepeat).map(w => w[0])).toEqual([47, 48, 43, 44, 45, 46, 47, 48, 49]);
+
+        // parseSurahAudioSegments & sanitizeSurahSegments both normalize Bakara 282 automatically
+        const parsed = parseSurahAudioSegments([{
+            verse_key: '2:282',
+            timestamp_from: 7000000,
+            timestamp_to: 7006000,
+            segments: [[34, 7002365, 7003555], [118, 7003585, 7004785], [36, 7004785, 7005245]]
+        }]);
+        expect(parsed[0].words.map(w => w[0])).toEqual([34, 35, 36]);
+
+        const sanitizedCached = sanitizeSurahSegments([{ ayahNum: 282, from: 7000, to: 7006, words: bakara282Input }]);
+        expect(sanitizedCached[0].words.map(w => w[0])).toEqual([34, 35, 36]);
     });
 });
