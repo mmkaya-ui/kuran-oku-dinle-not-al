@@ -13,6 +13,12 @@ describe('notes are never lost silently', () => {
         disk = new Map();
         failWrites = false;
         vi.doMock('../../src/lib/storage.js', () => ({
+            migrateFromLocalStorage: async () => { // one note after the other is moved in from a very old version
+                for (let i = 1; i <= 3; i++) {
+                    await new Promise(r => setTimeout(r, 5));
+                    disk.set(`quran_note_112_${i}`, { text: `eski ${i}` });
+                }
+            },
             notes: {
                 getAll: async () => [...disk].map(([key, value]) => ({ key, value })),
                 set: async (k, v) => { if (failWrites) throw new DOMException('full', 'QuotaExceededError'); disk.set(k, v); },
@@ -24,6 +30,11 @@ describe('notes are never lost silently', () => {
         await store.ensureNotesLoaded();
     });
     afterEach(() => { vi.doUnmock('../../src/lib/storage.js'); vi.restoreAllMocks(); });
+
+    it('waits for the notes of a very old version, so none of them stays unseen', async () => {
+        const all = await store.ensureNotesLoaded();
+        expect([1, 2, 3].map(i => all.get(`quran_note_112_${i}`)?.text)).toEqual(['eski 1', 'eski 2', 'eski 3']);
+    });
 
     it('warns when a note cannot be stored, keeps it, and stores it on the next chance', async () => {
         const warned = vi.fn();

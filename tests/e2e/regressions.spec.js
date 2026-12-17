@@ -340,11 +340,13 @@ test.describe('Düzeltilen hataların kalıcı testleri', () => {
         expect(atStart.titleTop).toBeGreaterThan(atStart.bottom);
 
         await scrollBy(1500);
+        await expect.poll(async () => (await place()).opacity).toBe(0); // the bar's way out has ended
         const down = await place();
         expect(down.bottom).toBeLessThanOrEqual(0);
         expect(down.opacity).toBe(0);
 
         await scrollBy(-500);
+        await expect.poll(async () => { const p = await place(); return p.opacity === 1 && p.gap < 24; }).toBe(true);
         const up = await place();
         expect(up.gap).toBeGreaterThanOrEqual(0);
         expect(up.gap).toBeLessThan(24);
@@ -369,11 +371,336 @@ test.describe('Düzeltilen hataların kalıcı testleri', () => {
             });
             await expect(header).not.toHaveClass(/quran-header-hidden/, { timeout: 150 });
         }).toPass({ timeout: 10000, intervals: [50] });
-        for (let i = 0; i < 25; i++) {
+        for (const end = Date.now() + 2500; Date.now() < end;) {
             expect(await header.getAttribute('class')).not.toContain('quran-header-hidden');
             await page.waitForTimeout(100);
         }
         expect(await player(page).innerText()).not.toBe(firstVerse); // verses did change meanwhile
         await expect(header).toHaveClass(/quran-header-hidden/, { timeout: 10000 }); // and later it follows again
+    });
+
+    test('geri dönünce kalınan yer gelir, telefon başlığı kendiliğinden saklanmaz (yavaş iPhone)', async ({ page }) => {
+        test.skip(!isPhone(page), 'Başlık yalnızca telefonda gizlenir');
+        // A phone busy drawing a long surah tells of the jump to the remembered place only after a good half second
+        await page.addInitScript(() => {
+            const scrollTo = Element.prototype.scrollTo;
+            Element.prototype.scrollTo = function (...args) {
+                scrollTo.apply(this, args);
+                if (this.id !== 'main-scroll' || !window.slowPhone) return;
+                const end = performance.now() + 700;
+                while (performance.now() < end);
+            };
+        });
+        await open(page, '/#quran/2');
+        const header = page.locator('#quran-root > div > header');
+        const scrollTop = () => page.evaluate(() => Math.round(document.getElementById('main-scroll').scrollTop));
+        const pull = (pixels) => page.evaluate((y) => { // a bit of a finger's way
+            const list = document.getElementById('main-scroll');
+            list.dispatchEvent(new Event('touchstart'));
+            list.scrollTop += y;
+        }, pixels);
+        const pullUntilHeaderIs = async (hidden, pixels) => {
+            await expect(async () => {
+                await pull(pixels);
+                await page.waitForTimeout(120);
+                expect((await header.getAttribute('class')).includes('quran-header-hidden')).toBe(hidden);
+            }).toPass({ timeout: 15000, intervals: [50] });
+            await page.waitForTimeout(800);
+        };
+        await pull(1200);
+        await pullUntilHeaderIs(true, 60);
+        await pullUntilHeaderIs(false, -60);
+        const place = await scrollTop();
+        expect(place).toBeGreaterThan(300);
+        await page.evaluate(() => { window.slowPhone = true; });
+
+        await page.getByRole('button', { name: /Listelerim/i }).click();
+        await expect(page.getByTestId('curated-collections-grid')).toBeVisible();
+        await page.getByRole('button', { name: 'Önceki görünüme dön' }).click();
+        await expect.poll(scrollTop, { timeout: 15000 }).toBe(place);
+        await page.waitForTimeout(1500);
+        expect(await header.getAttribute('class')).not.toContain('quran-header-hidden');
+
+        await page.evaluate(() => { window.slowPhone = false; });
+        await pullUntilHeaderIs(true, 60); // a real scroll still puts it away
+    });
+
+    test.describe('kalınan yer', () => {
+        // Forty verses in a list and twenty-five notes: long enough to be somewhere in the middle
+        const seed = (page) => page.addInitScript(() => {
+            if (localStorage.getItem('storage_migrated_v1')) return;
+            const items = Array.from({ length: 40 }, (_, i) => ({ number: 8 + i, numberInSurah: i + 1, surahNumber: 2, surahName: 'Bakara', text: `ayet ${i + 1}` }));
+            localStorage.setItem('quran_playlists', JSON.stringify([{ id: 111, name: 'Uzun Liste', items }]));
+            for (let i = 1; i <= 25; i++) localStorage.setItem(`quran_note_2_${i}`, JSON.stringify({ text: `Deneme notu ${i} ${i % 2 ? '#tek' : '#cift'}`, surahName: 'Bakara', updatedAt: 1 }));
+        });
+        const tab = (page, name) => page.locator('#quran-root header').getByRole('button', { name });
+        const place = (page) => page.evaluate(() => Math.round(document.getElementById('main-scroll').scrollTop));
+        const inMiddle = async (page) => {
+            let before = -1;
+            await expect(async () => { // longer parts are added while scrolling down
+                await page.evaluate(() => { const m = document.getElementById('main-scroll'); m.dispatchEvent(new Event('touchstart')); m.scrollTop = 3000; });
+                await page.waitForTimeout(300);
+                expect(await place(page)).toBe(3000);
+            }).toPass({ timeout: 15000 });
+            await expect.poll(async () => { const now = await place(page); const still = now === before; before = now; return still; }).toBe(true);
+            return before;
+        };
+        const openList = async (page) => {
+            await tab(page, /Listelerim/).click();
+            await page.getByRole('heading', { name: 'Uzun Liste' }).click();
+            await expect(page.locator('#main-scroll h2 >> visible=true').first()).toHaveText(/Uzun Liste/);
+        };
+        const openMenuAnywhere = async (page) => {
+            if (isPhone(page)) await page.getByRole('button', { name: 'Cüz, Sayfa ve Hatim menüsünü aç' }).evaluate((el) => el.click());
+            return isPhone(page) ? page.getByRole('dialog', { name: 'Sure, Cüz ve Hatim Menüsü' }) : page.locator('aside');
+        };
+        const press = (page, name) => tab(page, name).evaluate((el) => el.click()); // the phone header may be away
+        const visibleOnScreen = (locator) => locator.evaluate((el) => {
+            const box = el.getBoundingClientRect();
+            return box.top < window.innerHeight - 60 && box.bottom > 120;
+        });
+
+        for (const wait of [0, 500, 1300]) {
+            test(`aramayla ayete giderken (${wait} ms) sekme değişince ne liste ne ayet kaybolur`, async ({ page }) => {
+                await seed(page);
+                await open(page, '/#quran/2');
+                await openList(page);
+                const left = await inMiddle(page);
+
+                await searchBox(page).fill('kehf 10');
+                await expect(title(page)).toContainText('Kehf');
+                if (wait) await expect(card(page, 18, 10)).toHaveAttribute('data-just-opened', '');
+                await page.waitForTimeout(wait);
+                await press(page, /Listelerim/);
+                await expect(page.locator('#main-scroll h2 >> visible=true').first()).toHaveText(/Uzun Liste/);
+                await expect.poll(() => place(page)).toBe(left);
+
+                await press(page, /^Kur'an$/);
+                await expect(card(page, 18, 10)).toBeVisible();
+                await expect.poll(() => visibleOnScreen(card(page, 18, 10))).toBe(true);
+                await press(page, /Listelerim/);
+                await expect.poll(() => place(page)).toBe(left);
+                await page.waitForTimeout(1500); // nothing left over moves it later
+                expect(await place(page)).toBe(left);
+            });
+        }
+
+        test('sure yüklenirken başka sekmeye geçilince liste ekranda kalır, sure sonra ayetinde açılır', async ({ page, context }) => {
+            await seed(page);
+            let release;
+            const gate = new Promise((resolve) => { release = resolve; });
+            await context.route(/\/surah\/18\/|\/data\/kuran\/18\.json/, async (route) => { await gate; await route.fallback(); });
+            await open(page, '/#quran/2');
+            await openList(page);
+            const left = await inMiddle(page);
+            await searchBox(page).fill('kehf 10');
+            await expect(page.getByText('Kehf suresi yükleniyor')).toBeVisible();
+
+            await press(page, /Listelerim/);
+            await expect(page.getByText('Kehf suresi yükleniyor')).toHaveCount(0);
+            await expect.poll(() => place(page)).toBe(left);
+            release();
+            await page.waitForTimeout(2000);
+            expect(await place(page)).toBe(left);
+
+            await press(page, /^Kur'an$/);
+            await expect(title(page)).toContainText('Kehf');
+            await expect.poll(() => visibleOnScreen(card(page, 18, 10))).toBe(true);
+        });
+
+        test('açılan ayet iki saniye çerçeveyle gösterilir', async ({ page }) => {
+            await open(page, '/#quran/2');
+            await searchBox(page).fill('kehf 10');
+            await expect(card(page, 18, 10)).toHaveAttribute('data-just-opened', '');
+            await page.waitForTimeout(700); // still there after the card has been drawn again
+            expect(await card(page, 18, 10).evaluate((el) => getComputedStyle(el).outlineStyle)).toBe('solid');
+            await expect(page.locator('[data-just-opened]')).toHaveCount(0, { timeout: 15000 });
+        });
+
+        test('Listelerim ve Notlarım ikinci dokunuşta kendi ana sayfasına döner', async ({ page }) => {
+            await seed(page);
+            await open(page, '/#quran/2');
+            await openList(page);
+            const inList = await inMiddle(page);
+            await press(page, /Notlarım/);
+            const notes = page.locator('.print-note-card >> visible=true');
+            await expect(notes).toHaveCount(25);
+            await page.getByTestId('note-tag-filters').getByRole('button', { name: /#tek/ }).click();
+            await expect(notes).toHaveCount(13);
+            const inNotes = await inMiddle(page);
+
+            await press(page, /Listelerim/);
+            await expect.poll(() => place(page)).toBe(inList);
+            await press(page, /Listelerim/);
+            await expect(page.getByRole('heading', { name: 'Listelerim' })).toBeVisible();
+
+            await press(page, /Notlarım/);
+            await expect(notes).toHaveCount(13);
+            await expect.poll(() => place(page)).toBe(inNotes);
+            await press(page, /Notlarım/);
+            await expect(notes).toHaveCount(25);
+            await expect.poll(() => place(page), { timeout: 15000 }).toBe(0);
+        });
+
+        for (const withEnter of [false, true]) {
+            test(`arama kutusu doluyken de üst çubuk kaydırınca saklanır (${withEnter ? 'Ara tuşuyla' : 'yazınca'})`, async ({ page, browserName }) => {
+                test.skip(!isPhone(page), 'Başlık yalnızca telefonda gizlenir');
+                await open(page, '/#quran/2');
+                await searchBox(page).tap();
+                await searchBox(page).pressSequentially('bakara 282');
+                if (withEnter) await searchBox(page).press('Enter');
+                await expect(card(page, 2, 282)).toHaveAttribute('data-just-opened', '', { timeout: 20000 });
+                if (withEnter) await expect(searchBox(page)).not.toBeFocused(); // the keyboard has closed
+                await page.waitForTimeout(1200);
+
+                const header = page.locator('#quran-root > div > header');
+                const cdp = browserName === 'chromium' ? await page.context().newCDPSession(page) : null;
+                const drag = async (pixels) => {
+                    if (cdp) { // a real finger
+                        const finger = (type, y) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: y === undefined ? [] : [{ x: 200, y }] });
+                        const start = pixels > 0 ? 560 : 360;
+                        await finger('touchStart', start);
+                        for (let i = 1; i <= 10; i++) await finger('touchMove', start - (pixels / 10) * i);
+                        await finger('touchEnd');
+                        return;
+                    }
+                    for (let i = 0; i < 6; i++) {
+                        await page.evaluate((d) => {
+                            const m = document.getElementById('main-scroll');
+                            m.dispatchEvent(new Event('touchstart'));
+                            m.dispatchEvent(new Event('touchmove'));
+                            m.scrollTop += d;
+                        }, pixels / 6);
+                        await page.waitForTimeout(80);
+                    }
+                };
+                await expect(async () => {
+                    await drag(300);
+                    await expect(header).toHaveClass(/quran-header-hidden/, { timeout: 600 });
+                }).toPass({ timeout: 15000 });
+                await expect(searchBox(page)).toHaveValue('bakara 282'); // the text stays
+                await expect(async () => {
+                    await drag(-120);
+                    await expect(header).not.toHaveClass(/quran-header-hidden/, { timeout: 600 });
+                }).toPass({ timeout: 15000 });
+            });
+        }
+
+        /** The verse at the top of the screen and where exactly it stands. */
+        const topVerse = (page) => page.evaluate(() => {
+            const main = document.getElementById('main-scroll');
+            const top = main.getBoundingClientRect().top;
+            const el = [...main.querySelectorAll('[id^=ayah-]')].find(e => e.offsetParent && e.getBoundingClientRect().bottom > top + 200);
+            return el ? `${el.id} @${Math.round((el.getBoundingClientRect().top - top) / 4)}` : '';
+        });
+        const settledTopVerse = async (page) => {
+            let before = null;
+            await expect.poll(async () => { const now = await topVerse(page); const still = now && now === before; before = now; return still; }, { intervals: [300] }).toBe(true);
+            return before;
+        };
+
+        test('başka sureden bir ayete bakıp geri tuşuna basınca okuma kaldığı satırdan sürer', async ({ page }) => {
+            await open(page, '/#quran/2');
+            await inMiddle(page);
+            const reading = await settledTopVerse(page);
+            await searchBox(page).fill('kehf 10');
+            await expect(card(page, 18, 10)).toHaveAttribute('data-just-opened', '');
+            await page.goBack();
+            await expect(title(page)).toContainText('Bakara');
+            await expect.poll(() => topVerse(page)).toBe(reading);
+
+            // the same within one surah, and by way of the menu
+            await searchBox(page).fill('bakara 200');
+            await expect(card(page, 2, 200)).toHaveAttribute('data-just-opened', '');
+            await page.goBack();
+            await expect.poll(() => topVerse(page)).toBe(reading);
+            const menu = await openMenuAnywhere(page);
+            await menu.getByRole('button', { name: /Yâsîn/ }).first().click();
+            await expect(title(page)).toContainText('Yâsîn');
+            await page.goBack();
+            await expect(title(page)).toContainText('Bakara');
+            await expect.poll(() => topVerse(page)).toBe(reading);
+        });
+
+        test('listelerden ve notlardan geri tuşu okunan satıra döner', async ({ page }) => {
+            await seed(page);
+            await open(page, '/#quran/2');
+            await inMiddle(page);
+            const reading = await settledTopVerse(page);
+            for (const view of [/Notlarım/, /Listelerim/]) {
+                await press(page, view);
+                await expect(page.locator('#main-scroll h2 >> visible=true').first()).toHaveText(view);
+                await page.waitForTimeout(400);
+                await page.goBack();
+                await expect(title(page)).toContainText('Bakara');
+                await page.waitForTimeout(1000);
+                expect(await topVerse(page)).toBe(reading);
+            }
+        });
+
+        test('menüden açılan sure son bakılan ayetinden değil başından açılır', async ({ page }) => {
+            await open(page, '/#quran/2');
+            await searchBox(page).fill('bakara 200');
+            await expect(card(page, 2, 200)).toHaveAttribute('data-just-opened', '');
+            await page.waitForTimeout(1500);
+            for (const [name, heading] of [[/Yâsîn/, 'Yâsîn'], [/Bakara/, 'Bakara']]) {
+                const menu = await openMenuAnywhere(page);
+                await menu.getByRole('button', { name }).first().click();
+                await expect(title(page)).toContainText(heading);
+                await page.waitForTimeout(2000);
+                expect(await place(page)).toBeLessThan(20);
+            }
+        });
+
+        test('uygulama ana adresinden açıldığında da geri tuşu okunan sureye döner', async ({ page }) => {
+            await open(page, undefined, KEHF_35); // the app's icon: no surah in the address
+            await expect(title(page)).toContainText('Kehf');
+            await inMiddle(page);
+            const reading = await settledTopVerse(page);
+            await searchBox(page).fill('bakara 200');
+            await expect(card(page, 2, 200)).toHaveAttribute('data-just-opened', '');
+            await page.goBack();
+            await expect(title(page)).toContainText('Kehf');
+            await expect.poll(() => topVerse(page)).toBe(reading);
+        });
+
+        test('arama sonucundan açılan ayetten geri tuşu sonuçlara, oradan okunan yere döner', async ({ page }) => {
+            await open(page, '/#quran/2');
+            await inMiddle(page);
+            const reading = await settledTopVerse(page);
+            await searchFor(page, 'sabır');
+            await expect(async () => {
+                await page.evaluate(() => { const m = document.getElementById('main-scroll'); m.dispatchEvent(new Event('touchstart')); m.scrollTop = 1500; });
+                await page.waitForTimeout(300);
+                expect(await place(page)).toBe(1500);
+            }).toPass({ timeout: 15000 });
+            const result = await settledTopVerse(page);
+
+            for (let i = 0; i < 2; i++) { // one result after the other
+                await page.evaluate((n) => [...document.querySelectorAll('#main-scroll button[aria-label*="surede gör"]')].filter(b => b.offsetParent)[n].click(), i + 1);
+                await expect(page.getByTestId('search-results-heading')).toHaveCount(0);
+                await expect(page.locator('[data-just-opened]')).toHaveCount(1);
+                await page.goBack();
+                await expect(page.getByTestId('search-results-heading')).toBeVisible();
+                await expect(searchBox(page)).toHaveValue('sabır');
+                await expect.poll(() => topVerse(page)).toBe(result);
+            }
+            await page.goBack();
+            await expect(page.getByTestId('search-results-heading')).toHaveCount(0);
+            await expect(title(page)).toContainText('Bakara');
+            await expect(searchBox(page)).toHaveValue('');
+            await expect.poll(() => topVerse(page)).toBe(reading);
+
+            // the same with the cross instead of Back
+            await searchFor(page, 'sabır');
+            await page.evaluate(() => [...document.querySelectorAll('#main-scroll button[aria-label*="surede gör"]')].filter(b => b.offsetParent)[0].click());
+            await expect(page.getByTestId('search-results-heading')).toHaveCount(0);
+            await page.goBack();
+            await expect(page.getByTestId('search-results-heading')).toBeVisible();
+            await page.locator('#quran-root header').getByLabel('Aramayı temizle').click();
+            await expect(page.getByTestId('search-results-heading')).toHaveCount(0);
+            await expect(title(page)).toContainText('Bakara');
+            await expect.poll(() => topVerse(page)).toBe(reading);
+        });
     });
 });

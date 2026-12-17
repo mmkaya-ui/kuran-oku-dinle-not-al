@@ -507,6 +507,12 @@ header {
     }
 }
 
+/* The verse that a search, a list or a note has just opened (see markOpenedAyah) */
+#quran-root [data-just-opened] {
+    outline: 3px solid #fbbf24;
+    outline-offset: 2px;
+}
+
 @media (prefers-reduced-motion: reduce) {
     #quran-root > div > header {
         transition: none;

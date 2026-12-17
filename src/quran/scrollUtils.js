@@ -9,6 +9,7 @@ let programmaticScrollUntil = 0;
 let userManualScrollUntil = 0;
 let mobileHeaderHandler = null;
 let lastWordScrollAt = 0;
+let jumpLanding = null;
 
 export function isMobileViewport() {
     return typeof window !== 'undefined' && window.innerWidth < 768;
@@ -36,6 +37,16 @@ export function isUserManualScrollRecent() {
 
 export function clearUserManualScroll() {
     userManualScrollUntil = 0;
+}
+
+/**
+ * The place an instant jump of the app itself ended at, told once. An iPhone busy drawing a long surah reports such a
+ * jump only after more than half a second, when the time guard is over; the place still shows that nobody scrolled.
+ */
+export function takeJumpLanding() {
+    const landing = jumpLanding;
+    jumpLanding = null;
+    return landing && Date.now() < landing.until ? landing.top : null;
 }
 
 export function registerMobileHeaderHandler(fn) {
@@ -225,7 +236,23 @@ export function scrollMainTo(top, { behavior = 'auto', guardMs } = {}) {
     }
     markProgrammaticScroll(guardMs ?? (behavior === 'smooth' ? 500 : 350));
     mainScroll.scrollTo({ top: clampedTarget, behavior });
+    noteJumpLanding(mainScroll, behavior);
     return true;
+}
+
+function noteJumpLanding(container, behavior) {
+    jumpLanding = behavior === 'smooth' ? null : { top: container.scrollTop || 0, until: Date.now() + 5000 };
+}
+
+let openedAyahTimer = null;
+
+/** Frames the verse that was just opened for two seconds. An attribute, because React puts its own class list back. */
+export function markOpenedAyah(el) {
+    if (!el) return;
+    clearTimeout(openedAyahTimer);
+    document.querySelectorAll('[data-just-opened]').forEach(old => old.removeAttribute('data-just-opened'));
+    el.setAttribute('data-just-opened', '');
+    openedAyahTimer = setTimeout(() => el.removeAttribute('data-just-opened'), 2200);
 }
 
 export function scrollToAyahElement(el, { behavior = 'smooth', isAutoFollow = false, preferTop } = {}) {
@@ -284,6 +311,7 @@ export function scrollToAyahElement(el, { behavior = 'smooth', isAutoFollow = fa
     const guardMs = Math.min(1800, Math.max(950, 700 + Math.round(scrollDelta * 0.4)));
     markProgrammaticScroll(guardMs);
     container.scrollTo({ top: targetTop, behavior });
+    noteJumpLanding(container, behavior);
     return targetTop;
 }
 

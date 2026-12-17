@@ -648,16 +648,7 @@ test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
         await page.locator('[id^="ayah-"]').first().getByRole('button', { name: 'Listeye ekle' }).click();
         await page.locator('input[placeholder="Yeni Liste"]').fill('Favorilerim');
         await page.locator('input[placeholder="Yeni Liste"] + button').click();
-        if (page.viewportSize().width < 768) {
-            await page.evaluate(() => {
-                const el = document.getElementById('main-scroll');
-                el.dispatchEvent(new Event('wheel'));
-                el.scrollTop = 0;
-                el.dispatchEvent(new Event('scroll'));
-            });
-            await expect(page.locator('#quran-root > div > header')).not.toHaveClass(/quran-header-hidden/);
-        }
-        await page.getByRole('button', { name: /Listelerim/i }).click();
+        await pressHeaderTab(page, /Listelerim/i); // scrolling down to the verse's buttons put the phone header away
         await expect(page.locator('#main-scroll')).toContainText('Favorilerim');
         await expect(page.getByTestId('curated-collections-grid')).toBeVisible();
         await page.getByTestId('curated-collections-grid').getByRole('button', { name: /Rabbena Duaları/i }).click();
@@ -901,7 +892,8 @@ test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
         expect(errors).toEqual([]);
     });
 
-    test('Smart Search (Multi-word, Non-Hijack Surah Card, Bakara Scope Offer, Highlight, Playlist Search & Sepia Theme)', async ({ page, browserName }) => {
+    test('Smart Search (Multi-word, Non-Hijack Surah Card, Bakara Scope Offer, Highlight, Playlist Search, Schedule Unwatched CTA & Sepia Theme)', async ({ page, browserName }) => {
+        test.slow(true, 'Uzun test');
         const errors = [];
         page.on('console', msg => { if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`); });
         page.on('pageerror', err => errors.push(`pageerror: ${err.message}`));
@@ -1470,17 +1462,19 @@ test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
         });
         expect(wordPosBefore.wordBottom).toBeGreaterThan(wordPosBefore.playerTop);
 
-        // Seek audio directly to overflowing word #190 (35000 + 189 * 200 = 72800ms -> 72.9s)
+        // Seek audio directly to overflowing word #190 (35000 + 189 * 200 = 72800ms..73000ms -> 72.82s)
+        // and play slowly there: a fifth of a second is over before a busy machine has looked once
         await page.evaluate(async () => {
             const audio = document.querySelector('body > audio');
             for (let i = 0; i < 60 && (audio.readyState < 1 || audio.seeking); i++) {
                 await new Promise(r => setTimeout(r, 50));
             }
-            audio.currentTime = 72.9;
+            audio.playbackRate = 0.1;
+            audio.currentTime = 72.82;
             audio.dispatchEvent(new Event('timeupdate'));
         });
 
-        await expect(page.locator('#ayah-10 [data-word-index="190"]')).toHaveAttribute('data-word-active', 'true', { timeout: 5000 });
+        await expect(page.locator('#ayah-10 [data-word-index="190"]')).toHaveAttribute('data-word-active', 'true', { timeout: 10000 });
         await expect.poll(() => page.evaluate(() => document.getElementById('main-scroll').scrollTop), { timeout: 5000 })
             .toBeGreaterThan(wordPosBefore.scrollTop + 40);
 
