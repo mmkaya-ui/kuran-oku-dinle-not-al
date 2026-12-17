@@ -307,6 +307,7 @@ async function pressHeaderTab(page, name) {
 
 test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
     test('Reader, ViewSettings, Cüz/Sayfa/Hatim, PlayerBar (Kâri, Sleep, Hıfz A-B), Notes & Playlists', async ({ page, browserName }) => {
+        test.slow(browserName === 'webkit', 'Uzun test: WebKit’te tek başına 50 saniyeye yaklaşıyor');
         const errors = [];
         page.on('pageerror', err => errors.push(`pageerror: ${err.message}`));
         page.on('console', msg => { if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`); });
@@ -713,6 +714,7 @@ test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
     });
 
     test('View Independence, Scroll Memory, Double-Tap Tabs & Two-Way Playback Isolation', async ({ page, browserName }) => {
+        test.slow(browserName === 'webkit', 'Uzun test');
         const errors = [];
         page.on('pageerror', err => errors.push(`pageerror: ${err.message}`));
         page.on('console', msg => { if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`); });
