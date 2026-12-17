@@ -161,6 +161,9 @@
                 else if (t === 'sepia') document.documentElement.classList.add('sepia');
                 var cs = document.querySelector('meta[name="color-scheme"]');
                 if (cs) cs.setAttribute('content', isDark ? 'dark' : 'only light');
+                // Status bar of the phone in the colour of our header (same values: HEADER_COLORS in constants.js)
+                var tc = document.querySelector('meta[name="theme-color"]');
+                if (tc) tc.setAttribute('content', isDark ? '#064e3b' : t === 'sepia' ? '#3d2e1e' : '#047857');
                 var sc = localStorage.getItem('ui_scale');
                 if (sc === 'sm' || sc === 'lg' || sc === 'xl') document.documentElement.dataset.uiScale = sc;
             } catch (e) { /* ignore */ }
