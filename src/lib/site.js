@@ -1,4 +1,4 @@
-/** The one main address of the app. Shared links, pictures and QR codes always use it. */
+/** The one main address of the app. Shared links and pictures always use it. */
 export const SITE_HOST = 'kurantalebesi.org';
 export const SITE_URL = `https://${SITE_HOST}`;
 

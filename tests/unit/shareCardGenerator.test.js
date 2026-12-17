@@ -113,9 +113,9 @@ describe('shareCardGenerator', () => {
         for (const themeId of Object.keys(SHARE_CARD_THEMES)) {
             for (const formatId of Object.keys(SHARE_CARD_FORMATS)) {
                 for (const patternId of Object.keys(SHARE_CARD_PATTERNS)) {
-                    for (const showQr of [true, false]) {
+                    for (const frameId of Object.keys(SHARE_CARD_FRAMES)) {
                         const { canvas, texts } = recordingCanvas();
-                        renderAyahShareCanvas(canvas, { ...verse, themeId, formatId, patternId, showQr, frameId: Object.keys(SHARE_CARD_FRAMES)[texts.length % 3] });
+                        renderAyahShareCanvas(canvas, { ...verse, themeId, formatId, patternId, frameId });
                         expect(texts.map(t => t.text)).toContain('kurantalebesi.org/a/2/255');
                         expect(texts.every(t => t.y > 0 && t.y < canvas.height)).toBe(true);
                     }
@@ -144,6 +144,7 @@ describe('shareCardGenerator', () => {
     it('survives damaged remembered choices', () => {
         expect(cleanShareOptions(null)).toEqual(DEFAULT_SHARE_OPTIONS);
         expect(cleanShareOptions('x')).toEqual(DEFAULT_SHARE_OPTIONS);
+        expect(cleanShareOptions({ showQr: true })).toEqual(DEFAULT_SHARE_OPTIONS); // a choice that no longer exists
         expect(cleanShareOptions({ themeId: 'constructor', formatId: 7, align: {} })).toMatchObject({ themeId: 'emerald', formatId: 'square', align: 'center' });
         expect(cleanShareOptions({ showArabic: false, showMeal: false, showTransliteration: false }).showMeal).toBe(true);
     });

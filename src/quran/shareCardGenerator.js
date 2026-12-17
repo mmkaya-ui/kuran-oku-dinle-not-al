@@ -1,8 +1,7 @@
 /**
  * Draws a verse as a picture on a <canvas> (PNG for WhatsApp, Instagram, Durum...). Nothing leaves the device.
- * The address of the verse is always written on the picture; a QR code can be added.
+ * The address of the verse is always written on the picture.
  */
-import { makeQr } from '../lib/qr.js';
 import { verseLink, withoutProtocol } from '../lib/site.js';
 
 const dark = (bgStart, bgEnd, border, accentColor, mutedColor) => ({
@@ -62,8 +61,7 @@ export const DEFAULT_SHARE_OPTIONS = Object.freeze({
     align: 'center',
     showArabic: true,
     showTransliteration: false,
-    showMeal: true,
-    showQr: true
+    showMeal: true
 });
 
 /** Remembered choices from an older (or damaged) version never break the card. */
@@ -79,8 +77,7 @@ export function cleanShareOptions(raw) {
         align: o.align === 'left' ? 'left' : 'center',
         showArabic: o.showArabic !== false,
         showTransliteration: o.showTransliteration === true,
-        showMeal: o.showMeal !== false,
-        showQr: o.showQr !== false
+        showMeal: o.showMeal !== false
     };
     if (!out.showArabic && !out.showTransliteration && !out.showMeal) out.showMeal = true;
     return out;
@@ -233,47 +230,16 @@ function drawFrame(ctx, theme, width, height, pad, frameId, hasPhoto) {
     ctx.globalAlpha = 1;
 }
 
-/** The address (always) and the QR code (when wanted) at the bottom. */
-function drawFooter(ctx, theme, { link, credit, showQr, centerX, baseY, qrSize, zoom }) {
+/** Who the translation is from, and the address of the verse: always on the picture. */
+function drawFooter(ctx, theme, { link, credit, centerX, baseY, zoom }) {
     ctx.direction = 'ltr';
-    const address = withoutProtocol(link);
-    const addressFont = `700 ${Math.round(27 * zoom)}px Inter, system-ui, sans-serif`;
-    const creditFont = `500 ${Math.round(21 * zoom)}px Inter, system-ui, sans-serif`;
-    if (!showQr) {
-        ctx.textAlign = 'center';
-        ctx.fillStyle = theme.mutedColor;
-        ctx.font = creditFont;
-        ctx.fillText(credit, centerX, baseY - 42 * zoom);
-        ctx.fillStyle = theme.accentColor;
-        ctx.font = addressFont;
-        ctx.fillText(address, centerX, baseY - 4);
-        return;
-    }
-    const cells = makeQr(link);
-    const quiet = 3;
-    const cell = Math.floor(qrSize / (cells.length + quiet * 2));
-    const box = cell * (cells.length + quiet * 2);
-    ctx.font = addressFont;
-    const addressWidth = ctx.measureText(address).width;
-    ctx.font = creditFont;
-    const textWidth = Math.max(addressWidth, ctx.measureText(credit).width);
-    const left = Math.round(centerX - (box + 26 + textWidth) / 2);
-    const top = Math.round(baseY + 14 - box);
-    drawRoundedRect(ctx, left, top, box, box, 12);
-    ctx.fillStyle = '#ffffff';
-    ctx.fill();
-    ctx.fillStyle = '#111827'; // always dark on white, so every phone can read it
-    cells.forEach((row, r) => row.forEach((isDark, c) => {
-        if (isDark) ctx.fillRect(left + (c + quiet) * cell, top + (r + quiet) * cell, cell, cell);
-    }));
-    ctx.textAlign = 'left';
-    ctx.fillStyle = theme.mutedColor;
-    ctx.font = creditFont;
-    ctx.fillText(credit, left + box + 26, top + box / 2 - 20 * zoom);
-    ctx.fillStyle = theme.accentColor;
-    ctx.font = addressFont;
-    ctx.fillText(address, left + box + 26, top + box / 2 + 18 * zoom);
     ctx.textAlign = 'center';
+    ctx.fillStyle = theme.mutedColor;
+    ctx.font = `500 ${Math.round(21 * zoom)}px Inter, system-ui, sans-serif`;
+    ctx.fillText(credit, centerX, baseY - 50 * zoom);
+    ctx.fillStyle = theme.accentColor;
+    ctx.font = `700 ${Math.round(34 * zoom)}px Inter, system-ui, sans-serif`;
+    ctx.fillText(withoutProtocol(link), centerX, baseY - 6);
 }
 
 const SCALES = [1, 0.92, 0.84, 0.76, 0.69, 0.62, 0.56, 0.5];
@@ -363,10 +329,9 @@ export function renderAyahShareCanvas(canvas, {
         noteText && { kind: 'note', text: noteText, size: 27 * base, minSize: 17, lineFactor: 1.45, color: theme.accentColor, font: latin(600) }
     ].filter(Boolean);
 
-    const qrSize = isTall ? 210 : 150;
     const footerBase = height - pad - (isTall ? 84 : 52);
     const usableTop = pad + (isTall ? 210 : 136);
-    const usableBottom = footerBase - (options.showQr ? qrSize + 12 : 92);
+    const usableBottom = footerBase - 100 * zoom;
     const textWidth = width - (width > 1200 ? 320 : 200);
     const { laid, gaps, height: contentHeight, shortened } = layoutBlocks(ctx, blocks, textWidth, usableBottom - usableTop);
 
@@ -407,10 +372,8 @@ export function renderAyahShareCanvas(canvas, {
     drawFooter(ctx, theme, {
         link: verseLink(surahNumber, ayahNumber),
         credit: mealText ? `${mealAuthor} • Kuran Talebesi` : 'Kuran Talebesi',
-        showQr: options.showQr,
         centerX,
         baseY: footerBase,
-        qrSize,
         zoom
     });
     return { shortened };

@@ -375,16 +375,6 @@ const ShareCardModal = () => {
                             </div>
                         </div>
                     </details>
-
-                    <label className="flex items-center justify-between gap-3 text-xs text-gray-700 dark:text-gray-200 cursor-pointer">
-                        <span><strong>QR kod ekle.</strong> Okutan kişi doğrudan bu ayete gelir. Adres her durumda kartta yazar.</span>
-                        <input
-                            type="checkbox"
-                            checked={options.showQr}
-                            onChange={(e) => change({ showQr: e.target.checked })}
-                            className="w-5 h-5 accent-emerald-600 shrink-0"
-                        />
-                    </label>
                 </div>
 
                 {/* Action Buttons */}
