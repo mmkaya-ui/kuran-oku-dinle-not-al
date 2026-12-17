@@ -297,6 +297,14 @@ async function revealMobileHeader(page) {
     }).toPass({ timeout: 15000 });
 }
 
+/** While a recitation is followed, the phone header may hide again at any moment: show it and press, until it worked. */
+async function pressHeaderTab(page, name) {
+    await expect(async () => {
+        await revealMobileHeader(page);
+        await page.getByRole('button', { name }).click({ timeout: 1500 });
+    }).toPass({ timeout: 30000 });
+}
+
 test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
     test('Reader, ViewSettings, Cüz/Sayfa/Hatim, PlayerBar (Kâri, Sleep, Hıfz A-B), Notes & Playlists', async ({ page, browserName }) => {
         const errors = [];
@@ -783,8 +791,7 @@ test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
         await expect(plCards.nth(0).getByRole('button', { name: /^Dur$/i })).toBeVisible();
 
         // Switch to Kur'an -> Reader MUST restore scroll (>300), MUST NOT highlight Bakara 1, and MUST keep Bakara 3 bookmark!
-        await revealMobileHeader(page);
-        await page.getByRole('button', { name: /^Kur'an$/i }).click();
+        await pressHeaderTab(page, /^Kur'an$/i);
         await page.waitForTimeout(180);
         const readerScrollAfterReturn = await page.evaluate(() => document.getElementById('main-scroll').scrollTop);
         expect(readerScrollAfterReturn).toBeGreaterThan(300);
@@ -819,16 +826,14 @@ test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
         await player.getByRole('button', { name: /ayete git/i }).click();
         await expect(page.getByRole('heading', { name: 'Liste A' })).toBeVisible();
 
-        await revealMobileHeader(page);
         // 3. Switch to Kur'an & click Dinle on Bakara 1 -> switches playback source to Reader (NOT pausing!)
-        await page.getByRole('button', { name: /^Kur'an$/i }).click();
+        await pressHeaderTab(page, /^Kur'an$/i);
         await page.locator('[id^="ayah-"] >> visible=true').nth(0).getByRole('button', { name: /Dinle/i }).click();
         await expect(page.locator('[id^="ayah-"] >> visible=true').nth(0).getByRole('button', { name: /^Dur$/i })).toBeVisible();
         await expect(player.getByTestId('player-source-badge')).toContainText('2:1/286');
 
-        await revealMobileHeader(page);
         // Switch to Notlarım -> Reader playback MUST NOT bleed into Notlarım's Bakara 1!
-        await page.getByRole('button', { name: /Notlarım/i }).click();
+        await pressHeaderTab(page, /Notlarım/i);
         await expect(page.locator('#main-scroll')).toContainText('Bakara 1 izolasyon notu');
         const noteAyahCard = page.locator('.print-note-card [id^="ayah-"] >> visible=true').first();
         await expect(noteAyahCard.getByRole('button', { name: /Dinle/i })).toBeVisible();
@@ -837,9 +842,8 @@ test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
         await noteAyahCard.getByRole('button', { name: /Dinle/i }).click();
         await expect(noteAyahCard.getByRole('button', { name: /^Dur$/i })).toBeVisible();
 
-        await revealMobileHeader(page);
         // Switch back to Kur'an -> Reader's Bakara 1 is NO LONGER highlighted; PlayerBar "Git" returns to Notlarım!
-        await page.getByRole('button', { name: /^Kur'an$/i }).click();
+        await pressHeaderTab(page, /^Kur'an$/i);
         await expect(page.locator('[id^="ayah-"] >> visible=true').nth(0).getByRole('button', { name: /Dinle/i })).toBeVisible();
         await player.getByRole('button', { name: /ayete git/i }).click();
         await expect(page.getByRole('heading', { name: 'Notlarım' })).toBeVisible();

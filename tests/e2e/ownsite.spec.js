@@ -64,7 +64,6 @@ test.describe('Kendi sitemizdeki metinler', () => {
         expect(net.requests.filter(u => u.includes('alquran.cloud'))).toEqual([]);
 
         // The search downloaded everything once: from now on every surah opens from the device
-        const asked = net.requests.length;
         await expect.poll(() => page.evaluate(() => new Promise((resolve) => {
             const open = indexedDB.open('quran_app');
             open.onsuccess = () => {
@@ -72,6 +71,7 @@ test.describe('Kendi sitemizdeki metinler', () => {
                 all.onsuccess = () => { open.result.close(); resolve(all.result.filter(k => String(k).startsWith('quran_surah_v1_')).length); };
             };
         })), { timeout: 60000 }).toBe(114);
+        const asked = net.requests.length;
         await page.evaluate(() => { location.hash = '#quran/77/5'; });
         await expect(card(page, 77, 5)).toContainText('S77A5');
         expect(net.requests.slice(asked).filter(u => u.includes('/data/kuran/'))).toEqual([]);

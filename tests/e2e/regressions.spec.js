@@ -145,7 +145,8 @@ test.describe('Düzeltilen hataların kalıcı testleri', () => {
                 keys.onsuccess = () => { resolve(keys.result.filter(k => /^quran_surah_v1_/.test(k))); req.result.close(); };
             };
         }));
-        expect(stored).toEqual(['quran_surah_v1_1']);
+        // (the neighbour surah may be prepared again in the meantime; the other 112 must be gone)
+        expect(stored.filter(k => k !== 'quran_surah_v1_2')).toEqual(['quran_surah_v1_1']);
         await context.setOffline(true);
         if (isPhone(page)) await page.keyboard.press('Escape');
         await page.evaluate(() => { location.hash = '#quran/2'; });
