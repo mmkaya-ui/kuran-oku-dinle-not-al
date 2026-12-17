@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useQuranPrefs, useQuranData } from '../QuranContext.jsx';
 import { copyText, downloadBlob } from '../../lib/browserFiles.js';
-import { verseLink, withoutProtocol } from '../../lib/site.js';
+import { isKnownAddress, previewImage, verseLink, withoutProtocol } from '../../lib/site.js';
 import { TRANSLATIONS_META, getArabicFontMeta, getSurahNameTR, normalizeText, safeStorage } from '../constants.js';
 import { parseTajweedTokens, stripBismillahPrefix } from '../tajweedParser.js';
 import { useModalBackHandler } from '../useModalBackHandler.js';
@@ -148,6 +148,9 @@ const ShareCardModal = () => {
     if (!shareCardAyah) return null;
 
     const link = verseLink(shareCardAyah.surahNumber, shareCardAyah.numberInSurah);
+    // The preview card in the chat shows the verse in the chosen colour and translation
+    const choices = { renk: options.themeId, meal: mealKey };
+    const previewLink = verseLink(shareCardAyah.surahNumber, shareCardAyah.numberInSurah, choices);
     const title = `${resolvedSurahName} Suresi, ${shareCardAyah.numberInSurah}. Ayet`;
     const slug = normalizeText(resolvedSurahName).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'ayet';
     const fileName = `${slug}-${shareCardAyah.numberInSurah}.png`;
@@ -189,18 +192,25 @@ const ShareCardModal = () => {
         }
     }, 'Paylaşım tamamlanamadı.');
 
+    // Has the server draw the picture now, so it is ready when the chat app asks for it
+    const preparePreview = () => {
+        if (isKnownAddress(window.location.origin)) new Image().src = previewImage(shareCardAyah.surahNumber, shareCardAyah.numberInSurah, choices);
+    };
+
     const handleShareLink = () => runBusy(async () => {
+        preparePreview();
         if (navigator.share) {
-            await navigator.share({ title, text: title, url: link });
-        } else if (await copyText(`${title}\n${link}`)) {
+            await navigator.share({ title, text: title, url: previewLink });
+        } else if (await copyText(`${title}\n${previewLink}`)) {
             showToast('Bağlantı kopyalandı, sohbete yapıştırın ✓');
         } else {
-            showToast(link, { duration: 8000 });
+            showToast(previewLink, { duration: 8000 });
         }
     }, 'Paylaşım tamamlanamadı.');
 
     const handleCopyText = async () => {
-        const shareText = `"${mealText}"\n\n— ${title} (${mealMeta.label})\n${link}`;
+        const shareText = `"${mealText}"\n\n— ${title} (${mealMeta.label})\n${previewLink}`;
+        preparePreview();
         if (await copyText(shareText)) {
             showToast('Ayet metni ve bağlantısı kopyalandı ✓');
         } else if (navigator.share) {
@@ -391,7 +401,7 @@ const ShareCardModal = () => {
                         type="button"
                         disabled={busy}
                         onClick={handleShareLink}
-                        title="Sohbette tıklanınca ayeti açan önizleme kartı olarak görünür"
+                        title="Sohbette ayeti seçtiğiniz renkte ve mealle gösterir, dokununca uygulamada açar"
                         className="py-2.5 px-3 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold flex items-center justify-center gap-1.5 shadow-sm transition-colors disabled:opacity-60"
                     >
                         <i className="fa-solid fa-link"></i> Tıklanır Bağlantı

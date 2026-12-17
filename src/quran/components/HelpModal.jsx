@@ -96,7 +96,7 @@ const HelpModal = ({ isOpen, onClose }) => {
                         <ul className="space-y-2 pl-2">
                             <li>Ayetleri kişisel listelerinize ekleyebilir, liste içinde arama yapabilir, <em>Baştan Dinle</em> ile sırayla dinleyebilir, yeniden adlandırabilir, ayet sırasını ↑/↓ ile düzenleyebilir ve yanlışlıkla silinen listeyi <em>Geri Al</em> ile kurtarabilirsiniz.</li>
                             <li>Kart üzerindeki yer imi düğmesiyle <em>Son Okunan</em> dışında 3 renkli ayraç (<strong>Hatim / Ezber / Ders</strong>) atayabilir; oynatıcıdaki kaynak rozetine dokunarak aktif kuyruğu görüp istediğiniz ayete atlayabilirsiniz.</li>
-                            <li><span className="font-semibold">Ayet Kartı:</span> Paylaş düğmesiyle ayeti resim yapın: tema, desen, boyut, kendi fotoğrafınız ve kısa notunuz. Kartta her zaman ayetin adresi yazar; <em>Tıklanır Bağlantı</em> sohbette dokununca ayeti açan bir önizleme gönderir.</li>
+                            <li><span className="font-semibold">Ayet Kartı:</span> Paylaş düğmesiyle ayeti resim yapın: tema, desen, boyut, kendi fotoğrafınız ve kısa notunuz. Kartta her zaman ayetin adresi yazar; <em>Tıklanır Bağlantı</em> sohbette ayeti seçtiğiniz renkte ve mealle gösterir, dokununca uygulamada açar.</li>
                             <li>Ayet kartlarındaki not simgesiyle notlar ekleyebilir, Notlarım sekmesinde <code>#etiket</code>, 6 meal, okunuş ve harekesiz Arapça ile anında arama yapabilirsiniz.</li>
                         </ul>
                     </section>
