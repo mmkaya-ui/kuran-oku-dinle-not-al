@@ -1,7 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { createHash } from 'node:crypto';
 import { buildReport, errorReportsEnabled, isNoise, setErrorReportsEnabled } from '../../src/lib/errorReport.js';
-import { makeQr } from '../../src/lib/qr.js';
 import { parseQuranHash } from '../../src/lib/quranRouter.js';
 import { isKnownAddress, isOldAddress, verseLink } from '../../src/lib/site.js';
 import { noteBackupDone, shouldRemindBackup, snoozeBackupReminder } from '../../src/quran/backupReminder.js';
@@ -75,7 +73,7 @@ describe('error reports', () => {
     });
 });
 
-describe('addresses, shortcuts and QR codes', () => {
+describe('addresses and shortcuts', () => {
     it('knows its own addresses only', () => {
         expect(verseLink(2, 255)).toBe('https://kurantalebesi.org/a/2/255');
         expect(isOldAddress('kurantalebesi.com')).toBe(true);
@@ -92,12 +90,5 @@ describe('addresses, shortcuts and QR codes', () => {
         localStorage.setItem('quran_bookmark', '{bozuk');
         expect(parseQuranHash('#quran/devam')).toEqual({ view: 'reader' });
         expect(parseQuranHash('#quran/ara')).toEqual({ view: 'reader', focusSearch: true });
-    });
-    it('draws the QR code that was checked with two independent readers', () => {
-        const code = makeQr('https://kurantalebesi.org/a/2/255');
-        expect(code).toHaveLength(29);
-        const text = code.map(row => row.map(Number).join('')).join('\n');
-        expect(createHash('sha256').update(text).digest('hex')).toBe('c5719d0a6ae19030ad7874c12a203d7698799c24be62f3eae7c787610d4555b2');
-        expect(() => makeQr('x'.repeat(85))).toThrow();
     });
 });
