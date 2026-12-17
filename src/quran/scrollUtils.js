@@ -10,6 +10,7 @@ let userManualScrollUntil = 0;
 let mobileHeaderHandler = null;
 let lastWordScrollAt = 0;
 let jumpLanding = null;
+let glide = null; // the smooth scroll of the app itself that is under way: { top, distance, until }
 
 export function isMobileViewport() {
     return typeof window !== 'undefined' && window.innerWidth < 768;
@@ -21,6 +22,7 @@ export function markProgrammaticScroll(ms = 650) {
 
 export function clearProgrammaticScroll() {
     programmaticScrollUntil = 0;
+    glide = null;
 }
 
 export function isProgrammaticScrollActive() {
@@ -47,6 +49,27 @@ export function takeJumpLanding() {
     const landing = jumpLanding;
     jumpLanding = null;
     return landing && Date.now() < landing.until ? landing.top : null;
+}
+
+/**
+ * Is the page on its way to where the app itself is smoothly scrolling it? On a slow phone that takes far longer than
+ * the time guard allows for. Over once it is there, or moves away from there (somebody else scrolls).
+ */
+export function isGliding(y) {
+    if (!glide) return false;
+    const distance = Math.abs(y - glide.top);
+    if (Date.now() > glide.until || distance > glide.distance + 4) {
+        glide = null;
+        return false;
+    }
+    glide.distance = distance;
+    if (distance <= 2) glide = null;
+    return true;
+}
+
+export function isGlideUnderWay() {
+    const main = document.getElementById('main-scroll');
+    return !!(glide && main && Date.now() <= glide.until && Math.abs(main.scrollTop - glide.top) > 2);
 }
 
 export function registerMobileHeaderHandler(fn) {
@@ -235,13 +258,17 @@ export function scrollMainTo(top, { behavior = 'auto', guardMs } = {}) {
         return false;
     }
     markProgrammaticScroll(guardMs ?? (behavior === 'smooth' ? 500 : 350));
-    mainScroll.scrollTo({ top: clampedTarget, behavior });
-    noteJumpLanding(mainScroll, behavior);
+    scrollContainer(mainScroll, clampedTarget, behavior);
     return true;
 }
 
-function noteJumpLanding(container, behavior) {
-    jumpLanding = behavior === 'smooth' ? null : { top: container.scrollTop || 0, until: Date.now() + 5000 };
+/** Scrolls and notes where to, so that the scroll events that follow are not taken for the reader's own scrolling. */
+function scrollContainer(container, top, behavior) {
+    const goal = Math.max(0, Math.min(top, container.scrollHeight - container.clientHeight));
+    const smooth = behavior === 'smooth';
+    glide = smooth ? { top: goal, distance: Math.abs(container.scrollTop - goal), until: Date.now() + 5000 } : null;
+    container.scrollTo({ top, behavior });
+    jumpLanding = smooth ? null : { top: container.scrollTop || 0, until: Date.now() + 5000 };
 }
 
 let openedAyahTimer = null;
@@ -310,8 +337,7 @@ export function scrollToAyahElement(el, { behavior = 'smooth', isAutoFollow = fa
 
     const guardMs = Math.min(1800, Math.max(950, 700 + Math.round(scrollDelta * 0.4)));
     markProgrammaticScroll(guardMs);
-    container.scrollTo({ top: targetTop, behavior });
-    noteJumpLanding(container, behavior);
+    scrollContainer(container, targetTop, behavior);
     return targetTop;
 }
 
@@ -405,6 +431,6 @@ export function scrollActiveWordIntoView(wordEl, { behavior = 'smooth' } = {}) {
     lastWordScrollAt = now;
     const guardMs = Math.min(2000, Math.max(900, 700 + Math.round(scrollDelta * 0.4)));
     markProgrammaticScroll(guardMs);
-    container.scrollTo({ top: targetTop, behavior });
+    scrollContainer(container, targetTop, behavior);
     return true;
 }

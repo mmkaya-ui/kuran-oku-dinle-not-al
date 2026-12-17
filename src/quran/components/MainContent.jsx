@@ -14,7 +14,7 @@ import {
     parseSurahAyahCoord
 } from '../constants.js';
 import { formatBytes } from '../offlineManager.js';
-import { clearProgrammaticScroll, isProgrammaticScrollActive, markProgrammaticScroll, markUserManualScroll, scrollToAyahElement, takeJumpLanding } from '../scrollUtils.js';
+import { clearProgrammaticScroll, isGliding, isProgrammaticScrollActive, markProgrammaticScroll, markUserManualScroll, scrollToAyahElement, takeJumpLanding } from '../scrollUtils.js';
 import { TAJWEED_LEGEND } from '../tajweedParser.js';
 import AyahCard from './AyahCard.jsx';
 import DataCareStrip from './DataCareStrip.jsx';
@@ -125,7 +125,8 @@ const MainContent = ({ onOpenMobileSidebar, mobileHeaderHidden = false, setMobil
                 lastDirRef.current = 0;
             }
 
-            if (isProgrammaticScrollActive()) {
+            const gliding = isGliding(y);
+            if (gliding || isProgrammaticScrollActive()) {
                 lastScrollY.current = y;
                 anchorYRef.current = y;
                 prevMaxScrollRef.current = maxScroll;

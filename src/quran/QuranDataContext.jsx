@@ -41,7 +41,7 @@ import {
 } from './textSource.js';
 import { fetchSurahWordByWord } from './wordByWord.js';
 import { holdCard, onFirstGesture, readingPlaceOf, rememberReadingPlace, topCard } from './readingPlace.js';
-import { markOpenedAyah, scrollMainTo, scrollToAyahElement } from './scrollUtils.js';
+import { isGlideUnderWay, markOpenedAyah, scrollMainTo, scrollToAyahElement } from './scrollUtils.js';
 
 const SEARCH_OVERLAY_ID = 'search-view';
 
@@ -328,11 +328,13 @@ export const QuranDataProvider = ({ children }) => {
         let cancelled = false;
         let timerId = null;
         const stopRestore = () => { cancelled = true; clearTimeout(timerId); };
-        const userEvents = ['wheel', 'touchstart', 'pointerdown', 'keydown'];
+        let stopWaiting = () => {};
 
-        if ((savedScroll > 0 || leftOnTheWayTo) && !isJumping()) {
-            userEvents.forEach(ev => mainScroll.addEventListener(ev, stopRestore, { passive: true }));
+        if (!isJumping()) {
+            stopWaiting = onFirstGesture(stopRestore, { anywhere: true });
             let attempts = 0;
+            // A smooth scroll of the view that was just left carries on in this one (Safari): then stay for a second
+            let holdsLeft = isGlideUnderWay() ? 10 : 0;
             const restoreScroll = () => {
                 if (cancelled || isJumping()) return;
                 const el = leftOnTheWayTo && findVisibleAyahElement(leftOnTheWayTo.target.number);
@@ -351,14 +353,14 @@ export const QuranDataProvider = ({ children }) => {
                         const result = viewMode === 'search' ? resultToHoldRef.current : null;
                         resultToHoldRef.current = null;
                         if (result) stopHoldRef.current = holdCard(result, findVisibleAyahElement);
+                        else if (holdsLeft-- > 0) timerId = setTimeout(restoreScroll, 120);
                         return;
                     }
                 }
                 if (attempts++ < 40) timerId = setTimeout(restoreScroll, 40);
             };
-            requestAnimationFrame(restoreScroll);
-        } else if (!isJumping()) {
-            scrollMainTo(0, { behavior: 'auto' });
+            if (savedScroll > 0 || leftOnTheWayTo) requestAnimationFrame(restoreScroll);
+            else restoreScroll();
         }
 
         const handleScroll = () => {
@@ -369,7 +371,7 @@ export const QuranDataProvider = ({ children }) => {
             if (inReader && openJumpRef.current) openJumpRef.current.interrupted = true;
             stopHoldRef.current();
             stopRestore();
-            userEvents.forEach(ev => mainScroll.removeEventListener(ev, stopRestore));
+            stopWaiting();
             mainScroll.removeEventListener('scroll', handleScroll);
         };
     }, [viewMode]);

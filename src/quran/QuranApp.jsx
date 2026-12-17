@@ -3,7 +3,7 @@ import ReactDOM from 'react-dom/client';
 import { QuranProvider, useQuranPrefs, useQuranToast, useQuranData, useQuranAudio } from './QuranContext.jsx';
 import { FOCUS_SEARCH_EVENT } from '../lib/quranRouter.js';
 import { HEADER_COLORS, UI_SCALES, safeStorage } from './constants.js';
-import { isMobileViewport, registerMobileHeaderHandler } from './scrollUtils.js';
+import { isMobileViewport, registerMobileHeaderHandler, scrollMainTo } from './scrollUtils.js';
 import { useModalBackHandler } from './useModalBackHandler.js';
 import ErrorBoundary, { ChunkErrorBoundary } from './components/ErrorBoundary.jsx';
 import SurahSidebar from './components/SurahSidebar.jsx';
@@ -450,7 +450,7 @@ const AppContainer = () => {
                                         type="button"
                                         onClick={() => {
                                             setMobileHeaderHidden(false, { graceMs: 0 });
-                                            if (viewMode === 'reader') document.getElementById('main-scroll')?.scrollTo({ top: 0, behavior: 'smooth' });
+                                            if (viewMode === 'reader') scrollMainTo(0, { behavior: 'smooth' });
                                             else navigate('reader');
                                         }}
                                         title={viewMode === 'reader' ? 'En üste çık' : 'Okuma görünümüne dön'}
@@ -667,7 +667,7 @@ const AppContainer = () => {
                             aria-current={viewMode === 'reader' ? 'page' : undefined}
                             onClick={() => {
                                 setMobileHeaderHidden(false, { graceMs: 0 });
-                                if (viewMode === 'reader') document.getElementById('main-scroll')?.scrollTo({ top: 0, behavior: 'smooth' });
+                                if (viewMode === 'reader') scrollMainTo(0, { behavior: 'smooth' });
                                 else navigate('reader');
                             }}
                             className={`flex-1 py-2 min-h-[2.25rem] px-2 rounded-lg text-[0.8125rem] sm:text-sm font-semibold transition-colors flex items-center justify-center gap-1.5 ${viewMode === 'reader' ? 'bg-white text-emerald-800 shadow-sm' : 'text-emerald-100 hover:bg-emerald-600'}`}
@@ -680,7 +680,7 @@ const AppContainer = () => {
                                 setMobileHeaderHidden(false, { graceMs: 0 });
                                 if (viewMode === 'my_notes') {
                                     window.dispatchEvent(new Event('quran_notes_home'));
-                                    document.getElementById('main-scroll')?.scrollTo({ top: 0, behavior: 'smooth' });
+                                    scrollMainTo(0, { behavior: 'smooth' });
                                 } else navigate('my_notes');
                             }}
                             className={`flex-1 py-2 min-h-[2.25rem] px-2 rounded-lg text-[0.8125rem] sm:text-sm font-semibold transition-colors flex items-center justify-center gap-1.5 ${viewMode === 'my_notes' ? 'bg-white text-emerald-800 shadow-sm' : 'text-emerald-100 hover:bg-emerald-600'}`}
@@ -692,7 +692,7 @@ const AppContainer = () => {
                             onClick={() => {
                                 setMobileHeaderHidden(false, { graceMs: 0 });
                                 if (viewMode === 'playlists_list') {
-                                    document.getElementById('main-scroll')?.scrollTo({ top: 0, behavior: 'smooth' });
+                                    scrollMainTo(0, { behavior: 'smooth' });
                                 } else if (viewMode === 'playlist_view') {
                                     closePlaylist();
                                 } else if (activePlaylist) {

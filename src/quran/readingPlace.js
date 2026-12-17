@@ -6,13 +6,18 @@ const MAX_PLACES = 60;
 const mainScroll = () => document.getElementById('main-scroll');
 const offsetIn = (main, el) => Math.round(el.getBoundingClientRect().top - main.getBoundingClientRect().top);
 
-/** Calls back at the first sign that the reader takes over the page. Returns the function that stops waiting for it. */
-export function onFirstGesture(callback) {
-    const main = mainScroll();
-    const gestures = ['touchstart', 'wheel', 'pointerdown', 'keydown'];
-    const stop = () => gestures.forEach(ev => main?.removeEventListener(ev, onGesture));
+const GESTURES = ['touchstart', 'wheel', 'pointerdown', 'keydown', 'click'];
+
+/**
+ * Calls back at the first sign that the reader takes over, on the text or (anywhere) also on the tabs and menus.
+ * Returns the function that stops waiting for it.
+ */
+export function onFirstGesture(callback, { anywhere = false } = {}) {
+    const place = anywhere ? document : mainScroll();
+    const options = { capture: true, passive: true }; // in this phase the press that led here is not heard any more
+    const stop = () => GESTURES.forEach(ev => place?.removeEventListener(ev, onGesture, options));
     const onGesture = () => { stop(); callback(); };
-    gestures.forEach(ev => main?.addEventListener(ev, onGesture, { passive: true }));
+    GESTURES.forEach(ev => place?.addEventListener(ev, onGesture, options));
     return stop;
 }
 
@@ -38,7 +43,7 @@ export function holdCard({ number, offset }, findCard) {
         looks = Infinity;
         stopWaiting();
     };
-    const stopWaiting = onFirstGesture(stop);
+    const stopWaiting = onFirstGesture(stop, { anywhere: true });
     const look = () => {
         const card = looks < 6 ? findCard(number) : null;
         if (!card) { stop(); return; }

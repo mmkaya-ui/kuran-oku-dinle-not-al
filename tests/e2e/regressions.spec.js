@@ -542,6 +542,43 @@ test.describe('Düzeltilen hataların kalıcı testleri', () => {
             await expect.poll(() => place(page), { timeout: 15000 }).toBe(0);
         });
 
+        test('uygulama ayete kaydırırken telefon başlığı kendiliğinden saklanmaz (yavaş iPhone)', async ({ page }) => {
+            test.skip(!isPhone(page), 'Başlık yalnızca telefonda gizlenir');
+            // A slow phone: the smooth scroll goes on for three seconds, far longer than any time guard
+            await page.addInitScript(() => {
+                const scrollTo = Element.prototype.scrollTo;
+                Element.prototype.scrollTo = function (options, ...rest) {
+                    clearInterval(this.slowScroll);
+                    if (this.id !== 'main-scroll' || options?.behavior !== 'smooth') return scrollTo.call(this, options, ...rest);
+                    const from = this.scrollTop;
+                    const start = performance.now();
+                    this.slowScroll = setInterval(() => {
+                        const part = Math.min(1, (performance.now() - start) / 3000);
+                        this.scrollTop = from + (options.top - from) * part;
+                        if (part === 1) clearInterval(this.slowScroll);
+                    }, 60);
+                };
+            });
+            await open(page, '/#quran/18');
+            await searchBox(page).fill('kehf 25');
+            await searchBox(page).press('Enter');
+            const header = page.locator('#quran-root > div > header');
+            await expect(card(page, 18, 25)).toHaveAttribute('data-just-opened', '');
+            for (const end = Date.now() + 3800; Date.now() < end;) {
+                expect(await header.getAttribute('class')).not.toContain('quran-header-hidden');
+                await page.waitForTimeout(100);
+            }
+            expect(await visibleOnScreen(card(page, 18, 25))).toBe(true);
+            await expect(async () => { // a finger still puts it away
+                await page.evaluate(() => {
+                    const list = document.getElementById('main-scroll');
+                    list.dispatchEvent(new Event('touchstart'));
+                    list.scrollTop += 60;
+                });
+                await expect(header).toHaveClass(/quran-header-hidden/, { timeout: 150 });
+            }).toPass({ timeout: 10000, intervals: [50] });
+        });
+
         for (const withEnter of [false, true]) {
             test(`arama kutusu doluyken de üst çubuk kaydırınca saklanır (${withEnter ? 'Ara tuşuyla' : 'yazınca'})`, async ({ page, browserName }) => {
                 test.skip(!isPhone(page), 'Başlık yalnızca telefonda gizlenir');
