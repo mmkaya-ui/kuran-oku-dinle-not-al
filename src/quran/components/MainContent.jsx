@@ -138,7 +138,7 @@ const MainContent = ({ onOpenMobileSidebar, mobileHeaderHidden = false, setMobil
 
             if (y <= 20) {
                 setShowMobileSelect(true);
-                setMobileHeaderHidden?.(false, { graceMs: 0 });
+                setMobileHeaderHidden?.(false, { graceMs: 0, byUser: true });
                 lastScrollY.current = y;
                 anchorYRef.current = y;
                 prevMaxScrollRef.current = maxScroll;
@@ -160,11 +160,11 @@ const MainContent = ({ onOpenMobileSidebar, mobileHeaderHidden = false, setMobil
             const run = y - anchorYRef.current;
             if (dir === 1 && y > 140 && run >= 32) {
                 setShowMobileSelect(false);
-                setMobileHeaderHidden?.(true, { graceMs: 360 });
+                setMobileHeaderHidden?.(true, { graceMs: 360, byUser: true });
                 anchorYRef.current = y;
             } else if (dir === -1 && run <= -12) {
                 setShowMobileSelect(true);
-                setMobileHeaderHidden?.(false, { graceMs: 360 });
+                setMobileHeaderHidden?.(false, { graceMs: 360, byUser: true });
                 anchorYRef.current = y;
             }
 

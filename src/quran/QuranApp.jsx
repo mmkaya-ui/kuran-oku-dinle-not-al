@@ -95,6 +95,8 @@ const ToastOverlay = ({ mobileHeaderHidden }) => {
     );
 };
 
+const HEADER_KEEP_MS = 3500;
+
 const SEARCH_PLACEHOLDERS = [
     'Sure/Ayet ara... (Örn: Bakara 183 / 2:255)',
     'Çoklu kelime ara... (Örn: namaz sabır)',
@@ -144,6 +146,7 @@ const AppContainer = () => {
     const [mobileHeaderHidden, setMobileHeaderHiddenState] = useState(false);
     const mobileHeaderHiddenRef = useRef(false);
     const ignoreHeaderScrollUntilRef = useRef(0);
+    const keepHeaderUntilRef = useRef(0);
 
     const isHeaderPinned = useCallback(() => {
         if (!isMobileViewport()) return true;
@@ -155,7 +158,11 @@ const AppContainer = () => {
         return false;
     }, [searchFocused, uiScaleMenuAnchor, showHelp, showViewSettings, shareCardAyah, playlistModal, mobileSidebarOpen]);
 
-    const setMobileHeaderHidden = useCallback((nextHidden, { graceMs = 360 } = {}) => {
+    const setMobileHeaderHidden = useCallback((nextHidden, { graceMs = 360, byUser = false, forceForAutoFollow = false } = {}) => {
+        // Scrolled up to reach the tabs: following the recitation must not take the header away again right then
+        if (byUser) keepHeaderUntilRef.current = nextHidden ? 0 : Date.now() + HEADER_KEEP_MS;
+        if (nextHidden && forceForAutoFollow && !mobileHeaderHiddenRef.current && Date.now() < keepHeaderUntilRef.current) return false;
+
         const resolved = nextHidden ? !isHeaderPinned() : false;
         if (resolved !== mobileHeaderHiddenRef.current) {
             mobileHeaderHiddenRef.current = resolved;
@@ -176,6 +183,13 @@ const AppContainer = () => {
     }, [isHeaderPinned]);
 
     useEffect(() => registerMobileHeaderHandler(setMobileHeaderHidden), [setMobileHeaderHidden]);
+
+    // Pressing something outside the header (Dinle, Sonraki ayet...) means: done with the tabs, back to listening
+    useEffect(() => {
+        const onClick = (e) => { if (!headerRef.current?.contains(e.target)) keepHeaderUntilRef.current = 0; };
+        document.addEventListener('click', onClick, true);
+        return () => document.removeEventListener('click', onClick, true);
+    }, []);
 
     useEffect(() => {
         const el = headerRef.current;
