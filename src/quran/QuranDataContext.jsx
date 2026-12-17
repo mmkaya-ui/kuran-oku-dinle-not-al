@@ -327,29 +327,40 @@ export const QuranDataProvider = ({ children }) => {
         if (leftOnTheWayTo) clearJumpScrollTimers();
         let cancelled = false;
         let timerId = null;
+        // Until this view is back at its place, scroll events are late news of the view that was left (Safari reports them
+        // up to half a second later): they must not be noted as the place of this one
+        let isPlaced = false;
+        const placed = () => {
+            if (!isPlaced) scrollPositionsRef.current[viewMode] = mainScroll.scrollTop;
+            isPlaced = true;
+        };
         const stopRestore = () => { cancelled = true; clearTimeout(timerId); };
         let stopWaiting = () => {};
 
         if (!isJumping()) {
-            stopWaiting = onFirstGesture(stopRestore, { anywhere: true });
+            stopWaiting = onFirstGesture(() => { stopRestore(); isPlaced = true; }, { anywhere: true });
             let attempts = 0;
             // A smooth scroll of the view that was just left carries on in this one (Safari): then stay for a second
             let holdsLeft = isGlideUnderWay() ? 10 : 0;
             const restoreScroll = () => {
-                if (cancelled || isJumping()) return;
+                if (cancelled) return;
+                if (isJumping()) { isPlaced = true; return; }
                 const el = leftOnTheWayTo && findVisibleAyahElement(leftOnTheWayTo.target.number);
                 if (el && leftOnTheWayTo.offset !== null) {
+                    isPlaced = true;
                     stopHoldRef.current = holdCard({ number: leftOnTheWayTo.target.number, offset: leftOnTheWayTo.offset }, findVisibleAyahElement);
                     return;
                 }
                 if (el) {
                     scrollToAyahElement(el, { behavior: 'auto' });
                     markOpenedAyah(el);
+                    placed();
                     return;
                 }
                 if (!leftOnTheWayTo) {
                     scrollMainTo(savedScroll, { behavior: 'auto', guardMs: 450 });
                     if (Math.abs(mainScroll.scrollTop - savedScroll) <= 2) {
+                        placed();
                         const result = viewMode === 'search' ? resultToHoldRef.current : null;
                         resultToHoldRef.current = null;
                         if (result) stopHoldRef.current = holdCard(result, findVisibleAyahElement);
@@ -358,13 +369,16 @@ export const QuranDataProvider = ({ children }) => {
                     }
                 }
                 if (attempts++ < 40) timerId = setTimeout(restoreScroll, 40);
+                else isPlaced = true;
             };
             if (savedScroll > 0 || leftOnTheWayTo) requestAnimationFrame(restoreScroll);
             else restoreScroll();
+        } else {
+            isPlaced = true;
         }
 
         const handleScroll = () => {
-            scrollPositionsRef.current[viewModeRef.current] = mainScroll.scrollTop;
+            if (isPlaced && viewModeRef.current === viewMode) scrollPositionsRef.current[viewMode] = mainScroll.scrollTop;
         };
         mainScroll.addEventListener('scroll', handleScroll, { passive: true });
         return () => {

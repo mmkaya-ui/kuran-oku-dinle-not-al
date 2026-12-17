@@ -255,7 +255,9 @@ export function scrollMainTo(top, { behavior = 'auto', guardMs } = {}) {
     if (!mainScroll) return false;
     const clampedTarget = Math.max(0, Number(top) || 0);
     if (Math.abs((mainScroll.scrollTop || 0) - clampedTarget) <= 2) {
-        return false;
+        if (behavior === 'smooth' || !isGlideUnderWay()) return false;
+        // Already there, but only because a smooth scroll has not drawn its first picture yet: a small step ends it
+        mainScroll.scrollTo({ top: clampedTarget > 0 ? clampedTarget - 1 : 1, behavior: 'auto' });
     }
     markProgrammaticScroll(guardMs ?? (behavior === 'smooth' ? 500 : 350));
     scrollContainer(mainScroll, clampedTarget, behavior);
