@@ -495,7 +495,15 @@ header {
     }
 
     #quran-root #main-scroll [data-testid="mobile-surah-bar"].mobile-surah-bar-visible {
-        top: calc(var(--quran-header-h, 148px) + 4px);
+        /* Sticky offsets start below the padding above, which already holds the header height:
+           in place right under the header, and 4px below it while scrolling */
+        top: calc(4px - 1rem);
+    }
+
+    /* Hidden while scrolling down: fully out of sight, not lying over the text without reacting to touch */
+    #quran-root #main-scroll [data-testid="mobile-surah-bar"]:not(.mobile-surah-bar-visible) {
+        top: calc(-1.5rem - var(--quran-header-h, 148px));
+        opacity: 0;
     }
 }
 

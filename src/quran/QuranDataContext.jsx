@@ -1,49 +1,76 @@
 import React, { createContext, useContext, useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { bigCache, playlists as dbPlaylists, migrateFromLocalStorage } from '../lib/storage.js';
+import { publish, subscribeTabSync, withStorageLock } from '../lib/tabSync.js';
 import { useQuranPrefs } from './QuranPrefsContext.jsx';
 import {
-    API_BASE,
     ARABIC_SCRIPTS,
     AYAH_COUNTS,
-    EDITIONS,
     JUZ_DATA,
     REVELATION_ORDER_MAP,
-    SURAH_NAMES_AR,
-    SURAH_NAMES_TR,
+    TEXT_FIELDS,
     analyzeQuranQuery,
-    combineAyahEditions,
-    fetchWithRetry,
+    buildSurahCatalog,
     findSurahID,
     findVisibleAyahElement,
     getSurahNameTR,
+    isCacheableSurah,
+    isCompleteSurah,
     matchesSearchTerms,
     normalizeText,
     safeStorage,
     sortMatches,
-    stripArabicDiacritics
+    stripArabicDiacritics,
+    withTimeout
 } from './constants.js';
+import {
+    globalAyahToCoords,
+    hydrateFromCurrent,
+    mergePlaylistLists,
+    playlistsSignature,
+    toLightPlaylists
+} from './playlistsSync.js';
+import { MUSHAF_PAGE_COUNT, firstAyahOfPage } from './mushafPages.js';
+import { CURATED_COLLECTIONS } from './sajdahAndCollections.js';
+import {
+    BULK_TEXT_COUNT,
+    fetchOwnFullText,
+    fetchScriptText,
+    fetchSearchTextsFromApi,
+    fetchSurahText,
+    fetchVerseText
+} from './textSource.js';
 import { fetchSurahWordByWord } from './wordByWord.js';
 import { scrollMainTo, scrollToAyahElement } from './scrollUtils.js';
 
-const buildOfflineSurahCatalog = () => SURAH_NAMES_TR.map((trName, idx) => ({
-    number: idx + 1,
-    name: SURAH_NAMES_AR[idx] || trName,
-    englishName: trName,
-    numberOfAyahs: AYAH_COUNTS[idx] || 7,
-    revelationType: ''
-}));
+const SEARCH_OVERLAY_ID = 'search-view';
 
-const globalAyahToCoords = (globalNum) => {
-    const target = Number(globalNum);
-    if (!Number.isInteger(target) || target < 1 || target > 6236) return null;
-    let remaining = target;
-    for (let i = 0; i < AYAH_COUNTS.length; i++) {
-        if (remaining <= AYAH_COUNTS[i]) {
-            return { surahNumber: i + 1, numberInSurah: remaining };
-        }
-        remaining -= AYAH_COUNTS[i];
+const surahCacheKey = (surahNumber) => `quran_surah_v1_${surahNumber}`;
+
+/** Reads a surah from the device; an incomplete or damaged copy counts as "not there" and is fetched again. */
+const readCachedSurah = async (surahNumber) => {
+    const cached = await bigCache.get(surahCacheKey(surahNumber));
+    return isCompleteSurah(cached?.ayahs, surahNumber) ? cached : null;
+};
+
+const keepSurah = (surahNumber, { meta, ayahs }) => {
+    if (isCacheableSurah(ayahs, surahNumber)) bigCache.set(surahCacheKey(surahNumber), { meta, ayahs }).catch(() => {});
+};
+
+/** Downloads a whole surah (Arabic, reading, 6 translations). Stored only when nothing is missing. */
+const downloadSurah = async (surahNumber, options) => {
+    const surah = await fetchSurahText(surahNumber, options);
+    keepSurah(surahNumber, surah);
+    return surah;
+};
+
+/** The search has just downloaded the whole text: keep it, so results and all surahs also open without internet. */
+const keepAllSurahsQuietly = async (surahList) => {
+    for (const { meta, ayahs } of surahList) {
+        await new Promise(resolve => (window.requestIdleCallback ? window.requestIdleCallback(resolve, { timeout: 400 }) : setTimeout(resolve, 60)));
+        const key = surahCacheKey(meta.number);
+        if (await readCachedSurah(meta.number)) continue;
+        if (!await bigCache.set(key, { meta, ayahs })) return; // device full: reading online keeps working
     }
-    return null;
 };
 
 const QuranDataContext = createContext(null);
@@ -51,7 +78,7 @@ const QuranDataContext = createContext(null);
 export const QuranDataProvider = ({ children }) => {
     const { sortType, showToast, viewPrefs } = useQuranPrefs();
 
-    const [surahs, setSurahs] = useState([]);
+    const [surahs] = useState(buildSurahCatalog); // built in: opening the app never waits for a server
     const [ayahs, setAyahs] = useState([]);
     const [scriptState, setScriptState] = useState({ surahNumber: null, map: null });
     const [loadingScript, setLoadingScript] = useState(false);
@@ -107,8 +134,8 @@ export const QuranDataProvider = ({ children }) => {
         return sortMatches(scoped, sortType);
     }, [allSearchMatches, searchSurahFilter, sortType]);
     const setRawMatches = setAllSearchMatches;
-    const [loading, setLoading] = useState(false);
-    const [loadingText, setLoadingText] = useState('');
+    const [loading, setLoading] = useState(true);
+    const [loadingText, setLoadingText] = useState('Kur’an açılıyor...');
     const [fetchError, setFetchError] = useState(null);
     const [searching, setSearching] = useState(false);
     const [displayLimit, setDisplayLimit] = useState(10);
@@ -140,17 +167,15 @@ export const QuranDataProvider = ({ children }) => {
     const autoPlayAfterLoadRef = useRef(false);
     const nextSurahCacheRef = useRef(null);
     const fullQuranIndexRef = useRef(null);
-    const pageMetaCacheRef = useRef(null);
-    const fetchSurahAbortRef = useRef(null);
-    const searchAbortControllerRef = useRef(null);
+    const searchIndexPromiseRef = useRef(null);
+    const searchIndexProgressRef = useRef(null);
+    const surahRequestRef = useRef(null); // { controller, surahNumber, background }
     const lastSearchDetailsSigRef = useRef('');
-    const pageJumpReqIdRef = useRef(0);
     const wbwOrderRef = useRef([]);
     const jumpScrollTimersRef = useRef(new Set());
     const scrollPositionsRef = useRef({ reader: 0, search: 0, my_notes: 0, playlists_list: 0, playlist_view: 0 });
     const expandedTafsirsRef = useRef(new Set());
     const expandedNotesRef = useRef(new Set());
-    const cachedFootnotesRef = useRef(new Map());
     const cachedDiyanetRef = useRef(new Map());
 
     // Decoupled hooks populated by QuranAudioProvider (no circular imports!)
@@ -160,6 +185,7 @@ export const QuranDataProvider = ({ children }) => {
         playAyah: null,
         prefetchSurahAudioMeta: null,
         prefetchAudio: null,
+        autoPlayFailed: null,
         isUserPlaying: () => false
     });
 
@@ -211,8 +237,7 @@ export const QuranDataProvider = ({ children }) => {
 
     useEffect(() => () => {
         clearJumpScrollTimers();
-        fetchSurahAbortRef.current?.abort();
-        searchAbortControllerRef.current?.abort();
+        surahRequestRef.current?.controller.abort();
     }, [clearJumpScrollTimers]);
 
     const setActivePlaylist = useCallback((p) => {
@@ -232,19 +257,6 @@ export const QuranDataProvider = ({ children }) => {
         () => curatedCollection || playlists.find(p => p.id === activePlaylistId) || null,
         [curatedCollection, playlists, activePlaylistId]
     );
-
-    const openCuratedCollection = useCallback((collection) => {
-        if (!collection) return;
-        const copy = {
-            ...collection,
-            isCurated: true,
-            items: (collection.items || []).map(it => ({ ...it }))
-        };
-        setCuratedCollection(copy);
-        setActivePlaylistId(null);
-        activePlaylistIdRef.current = null;
-        setViewMode('playlist_view');
-    }, []);
 
     const sortedSurahs = useMemo(() => {
         return [...surahs].sort((a, b) => {
@@ -322,7 +334,13 @@ export const QuranDataProvider = ({ children }) => {
             } else if (view === 'playlists_list' || view === 'playlist_view') {
                 hash = '#quran/playlists';
             }
-            if (window.__overlayRegistry?.consumeReplaceNavigation?.()) {
+            // Leaving the search results: their own history entry is replaced, not stacked
+            if (viewModeRef.current === 'search' && view !== 'search') {
+                window.__overlayRegistry?.consumeForNavigation?.(SEARCH_OVERLAY_ID);
+            }
+            const here = history.state;
+            const isSamePlace = !!here?.quran && !here.__overlayId && here.view === view && window.location.hash === hash;
+            if (window.__overlayRegistry?.consumeReplaceNavigation?.() || isSamePlace) {
                 history.replaceState(state, '', hash);
             } else {
                 history.pushState(state, '', hash);
@@ -331,114 +349,161 @@ export const QuranDataProvider = ({ children }) => {
         setViewMode(view);
     }, []);
 
-    const fetchSurah = useCallback(async (surah, { background = false, skipHistory = false, preserveSearchQuery = false } = {}) => {
+    // Opens a personal list or a curated collection with its own history entry, so Back returns to the lists
+    const openPlaylist = useCallback((playlist) => {
+        if (!playlist) return;
+        setActivePlaylist(playlist);
+        navigate('playlist_view', { playlistId: String(playlist.id), fromList: viewModeRef.current === 'playlists_list' });
+    }, [navigate, setActivePlaylist]);
+
+    const openCuratedCollection = useCallback((collection) => {
+        if (!collection) return;
+        openPlaylist({
+            ...collection,
+            isCurated: true,
+            items: (collection.items || []).map(it => ({ ...it }))
+        });
+    }, [openPlaylist]);
+
+    const closePlaylist = useCallback(() => {
+        if (history.state?.view === 'playlist_view' && history.state?.fromList) {
+            history.back(); // the popstate handler below shows the lists
+            return;
+        }
+        setActivePlaylist(null);
+        setViewMode('playlists_list');
+        try { history.replaceState({ quran: true, view: 'playlists_list' }, '', '#quran/playlists'); } catch {}
+    }, [setActivePlaylist]);
+
+    /**
+     * Opens a surah. Guarantees:
+     *  - the loading state always ends: in the surah, or in an error with "Tekrar Dene"
+     *  - a second request for the surah that is already being loaded joins that load (only the target verse changes)
+     *  - verses of one surah are never searched for a target that belongs to another surah
+     */
+    const fetchSurah = useCallback(async (surah, { background = false, skipHistory = false, preserveSearchQuery = false, resetJump = false } = {}) => {
         if (!surah) return;
-        if (fetchSurahAbortRef.current) fetchSurahAbortRef.current.abort();
-        fetchSurahAbortRef.current = new AbortController();
-        const abortSignal = fetchSurahAbortRef.current;
+        const surahNumber = Number(surah.number);
+        if (resetJump) jumpTargetRef.current = null;
 
         // Discard stale jump/autoplay instructions belonging to a different surah
-        if (jumpTargetRef.current?.targetSurahNumber && Number(jumpTargetRef.current.targetSurahNumber) !== Number(surah.number)) {
+        if (jumpTargetRef.current?.targetSurahNumber && Number(jumpTargetRef.current.targetSurahNumber) !== surahNumber) {
             jumpTargetRef.current = null;
         }
-        if (!background && autoPlayAfterLoadRef.current?.targetSurahNumber && Number(autoPlayAfterLoadRef.current.targetSurahNumber) !== Number(surah.number)) {
+        if (!background && autoPlayAfterLoadRef.current?.targetSurahNumber && Number(autoPlayAfterLoadRef.current.targetSurahNumber) !== surahNumber) {
             autoPlayAfterLoadRef.current = false;
+            audioHooksRef.current.autoPlayFailed?.();
         }
 
-        // Same surah already loaded + pending jump -> instant scroll without refetch
-        if (!background && surah.number === activeSurahRef.current?.number && ayahsRef.current.length > 0 && jumpTargetRef.current) {
+        const running = surahRequestRef.current;
+        if (!background && running && !running.background && running.surahNumber === surahNumber && !running.controller.signal.aborted) {
+            if (!preserveSearchQuery) setSearchQuery('');
+            if (!skipHistory) navigate('reader', { surahNumber, ayahNumber: jumpTargetRef.current?.ayahNumber });
+            else setViewMode('reader');
+            return;
+        }
+
+        const surahIsShown = surahNumber === Number(activeSurahRef.current?.number)
+            && Number(ayahsRef.current[0]?.surahNumber) === surahNumber;
+
+        if (running) {
+            running.controller.abort();
+            surahRequestRef.current = null;
+            if (!running.background) setLoading(false);
+        }
+
+        // Same surah already on screen + pending jump -> instant scroll without refetch
+        if (!background && surahIsShown && jumpTargetRef.current) {
             const { ayahNumber, shouldPlay } = jumpTargetRef.current;
             jumpTargetRef.current = null;
             if (!preserveSearchQuery) setSearchQuery('');
-            const target = ayahsRef.current.find(a => a.numberInSurah === ayahNumber);
+            const idx = ayahsRef.current.findIndex(a => a.numberInSurah === ayahNumber);
+            const target = idx >= 0 ? ayahsRef.current[idx] : null;
+            skipDisplayResetRef.current = !!target;
+            if (!skipHistory) navigate('reader', { surahNumber, ayahNumber: target ? ayahNumber : undefined });
+            else setViewMode('reader');
             if (target) {
-                const idx = ayahsRef.current.indexOf(target);
-                skipDisplayResetRef.current = true;
-                if (!skipHistory) {
-                    navigate('reader', { surahNumber: surah.number, ayahNumber });
-                } else {
-                    setViewMode('reader');
-                }
                 setDisplayLimit(Math.max(idx + 10, 10));
                 scheduleJumpScroll(target, { shouldPlay, initialDelayMs: 120, retryDelayMs: 80 });
             }
             return;
         }
-        if (!background) clearJumpScrollTimers();
+
+        // Same surah already on screen, nothing to jump to: start its audio or go to the top, without a reload
+        if (surahIsShown && !jumpTargetRef.current) {
+            const autoPlay = autoPlayAfterLoadRef.current;
+            autoPlayAfterLoadRef.current = false;
+            if (!background) {
+                if (!preserveSearchQuery) setSearchQuery('');
+                if (!skipHistory) navigate('reader', { surahNumber });
+                else setViewMode('reader');
+                scrollPositionsRef.current.reader = 0;
+                scrollMainTo(0, { behavior: 'auto' });
+            }
+            if (autoPlay) audioHooksRef.current.playAyah?.(ayahsRef.current[0], { automatic: autoPlay.automatic, isAdvance: true });
+            return;
+        }
+
+        const request = { controller: new AbortController(), surahNumber, background };
+        surahRequestRef.current = request;
+        const isCurrent = () => surahRequestRef.current === request && !request.controller.signal.aborted;
 
         if (!background) {
+            clearJumpScrollTimers();
             setLoading(true);
-            setLoadingText(`${getSurahNameTR(surah.number)} suresi yükleniyor...`);
-            const quranVisible = !document.getElementById('quran-root')?.classList.contains('hidden');
-            if (quranVisible && !skipHistory) {
-                navigate('reader', { surahNumber: surah.number, ayahNumber: jumpTargetRef.current?.ayahNumber });
-            } else {
-                setViewMode('reader');
-            }
+            setLoadingText(`${getSurahNameTR(surahNumber)} suresi yükleniyor...`);
+            setFetchError(null);
+            if (!skipHistory) navigate('reader', { surahNumber, ayahNumber: jumpTargetRef.current?.ayahNumber });
+            else setViewMode('reader');
             if (!preserveSearchQuery) setSearchQuery('');
             setAllSearchMatches([]);
             setSearchSurahFilterState(null);
             setSearchTerms([]);
             setSearchSuggestions({ surahId: null, scopeOffer: null });
             setDetailedResults([]);
+            skipDisplayResetRef.current = false;
+            setActiveSurah(surah);
         }
-        setActiveSurah(surah);
 
-        try {
-            const cacheKey = `quran_surah_v1_${surah.number}`;
-            const cachedData = await bigCache.get(cacheKey);
-            if (cachedData && cachedData.ayahs && cachedData.ayahs.length > 0) {
-                if (abortSignal.signal.aborted) return;
-                if (cachedData.meta) setActiveSurah(prev => ({ ...prev, ...cachedData.meta }));
-                setAyahs(cachedData.ayahs);
-                setFetchError(null);
-                if (!background) setLoading(false);
-                return;
-            }
-
-            if (!navigator.onLine) {
-                jumpTargetRef.current = null;
-                autoPlayAfterLoadRef.current = false;
-                if (!background) {
-                    setAyahs([]);
-                    setFetchError({ surah });
-                }
-                showToast('Bu sure çevrimdışı için henüz indirilmemiş.');
-                return;
-            }
-
-            const editionsStr = `${EDITIONS.arabic},${EDITIONS.transliteration},${EDITIONS.tr_diyanet},${EDITIONS.tr_yazir},${EDITIONS.tr_ates},${EDITIONS.tr_ozturk},${EDITIONS.tr_yildirim},${EDITIONS.tr_yuksel},${EDITIONS.audio}`;
-            const editionsRes = await fetchWithRetry(`${API_BASE}/surah/${surah.number}/editions/${editionsStr}`, { signal: abortSignal.signal });
-            if (abortSignal.signal.aborted) return;
-
-            const editionsData = await editionsRes.json();
-            if (abortSignal.signal.aborted) return;
-
-            const firstEd = Array.isArray(editionsData?.data) ? editionsData.data[0] : null;
-            const baseAyahs = Array.isArray(firstEd?.ayahs) ? firstEd.ayahs : [];
-            const { ayahs: _stripAyahs, ...slimMeta } = firstEd || {};
-            if (slimMeta.number) setActiveSurah(prev => ({ ...prev, ...slimMeta }));
-
-            const combinedAyahs = combineAyahEditions(baseAyahs, editionsData.data, surah.number);
-            if (combinedAyahs.length === 0) throw new Error('Sure ayetleri alınamadı');
-            setAyahs(combinedAyahs);
+        const show = ({ meta, ayahs: nextAyahs }) => {
+            setActiveSurah({ ...surah, ...(meta || {}), number: surahNumber });
+            setAyahs(nextAyahs);
             setFetchError(null);
-
-            bigCache.set(cacheKey, { meta: slimMeta, ayahs: combinedAyahs }).catch(() => {});
-        } catch (e) {
-            if (abortSignal.signal.aborted || e?.name === 'AbortError') return;
-            console.error(e);
+        };
+        const fail = (message) => {
             jumpTargetRef.current = null;
+            const wasAutoPlay = !!autoPlayAfterLoadRef.current;
             autoPlayAfterLoadRef.current = false;
+            // In the background the reader keeps showing the surah the user was reading
             if (!background) {
                 setAyahs([]);
                 setFetchError({ surah });
             }
-            showToast('Sure yüklenemedi.');
+            if (wasAutoPlay) audioHooksRef.current.autoPlayFailed?.();
+            showToast(message, { tone: 'warn', duration: 5000 });
+        };
+
+        try {
+            const cached = await readCachedSurah(surahNumber);
+            if (!isCurrent()) return;
+            if (cached) {
+                show(cached);
+                return;
+            }
+            if (!navigator.onLine) {
+                fail('Bu sure çevrimdışı için henüz indirilmemiş.');
+                return;
+            }
+            const fresh = await downloadSurah(surahNumber, { signal: request.controller.signal });
+            if (isCurrent()) show(fresh);
+        } catch (e) {
+            if (!isCurrent() || e?.name === 'AbortError') return;
+            console.error(e);
+            fail('Sure yüklenemedi.');
         } finally {
-            if (!abortSignal.signal.aborted) {
+            if (surahRequestRef.current === request) {
+                surahRequestRef.current = null;
                 if (!background) setLoading(false);
-                if (fetchSurahAbortRef.current === abortSignal) fetchSurahAbortRef.current = null;
             }
         }
     }, [navigate, showToast, scheduleJumpScroll, clearJumpScrollTimers]);
@@ -446,27 +511,16 @@ export const QuranDataProvider = ({ children }) => {
     const prefetchSurah = useCallback(async (surah) => {
         if (!surah) return;
         try {
-            const cacheKey = `quran_surah_v1_${surah.number}`;
-            const cached = await bigCache.get(cacheKey);
-            if (cached && Array.isArray(cached.ayahs) && cached.ayahs.length > 0) {
-                nextSurahCacheRef.current = { surah: { ...surah, ...(cached.meta || {}) }, ayahs: cached.ayahs };
-                audioHooksRef.current.prefetchSurahAudioMeta?.(surah.number);
-                return;
+            let data = await readCachedSurah(surah.number);
+            const fromNetwork = !data;
+            if (!data) {
+                if (!navigator.onLine) return;
+                data = await downloadSurah(surah.number);
             }
-            if (!navigator.onLine) return;
-            const editionsStr = `${EDITIONS.arabic},${EDITIONS.transliteration},${EDITIONS.tr_diyanet},${EDITIONS.tr_yazir},${EDITIONS.tr_ates},${EDITIONS.tr_ozturk},${EDITIONS.tr_yildirim},${EDITIONS.tr_yuksel},${EDITIONS.audio}`;
-            const editionsRes = await fetchWithRetry(`${API_BASE}/surah/${surah.number}/editions/${editionsStr}`);
-            const editionsData = await editionsRes.json();
-            const firstEd = Array.isArray(editionsData?.data) ? editionsData.data[0] : null;
-            const baseAyahs = Array.isArray(firstEd?.ayahs) ? firstEd.ayahs : [];
-            const prefetchAyahs = combineAyahEditions(baseAyahs, editionsData.data, surah.number);
-            if (prefetchAyahs.length === 0) return;
-            const { ayahs: _stripAyahs, ...slimMeta } = firstEd || {};
-            nextSurahCacheRef.current = { surah: { ...surah, ...slimMeta }, ayahs: prefetchAyahs };
-            bigCache.set(cacheKey, { meta: slimMeta, ayahs: prefetchAyahs }).catch(() => {});
+            nextSurahCacheRef.current = { surah: { ...surah, ...(data.meta || {}) }, ayahs: data.ayahs };
             audioHooksRef.current.prefetchSurahAudioMeta?.(surah.number);
-            if (audioHooksRef.current.isUserPlaying?.() && prefetchAyahs.length > 0) {
-                audioHooksRef.current.prefetchAudio?.(prefetchAyahs[0]);
+            if (fromNetwork && audioHooksRef.current.isUserPlaying?.()) {
+                audioHooksRef.current.prefetchAudio?.(data.ayahs[0]);
             }
         } catch (e) {
             console.warn(`[Prefetch] Failed for surah ${surah.number}:`, e);
@@ -514,180 +568,125 @@ export const QuranDataProvider = ({ children }) => {
         }
     }, [ayahs, scheduleJumpScroll]);
 
-    // Boot storage & initial surahs list
+    // --- Playlists: loading, saving, and staying in step with other tabs ---
+    const playlistsBaseRef = useRef([]);   // storage form of what this tab knows to be saved
+    const playlistsStateRef = useRef(playlists);
+    playlistsStateRef.current = playlists;
+    const playlistSyncChainRef = useRef(Promise.resolve());
+
+    /** Merges this tab's lists with the saved ones under a lock, saves, and shows the result. */
+    const syncPlaylists = useCallback(({ failMessage = 'Listeler kaydedilemedi! Cihazın depolama alanını kontrol edin.' } = {}) => {
+        const run = () => withStorageLock('playlists', async () => {
+            // A hanging database must end in a visible error, not in lists that silently stop being saved
+            const stored = await withTimeout(dbPlaylists.getStored(), 8000);
+            const local = toLightPlaylists(playlistsStateRef.current);
+            // No record at all although there was one: the browser wiped it. That is not "deleted in another tab".
+            const remote = stored ? toLightPlaylists(stored) : playlistsBaseRef.current;
+            const merged = mergePlaylistLists(playlistsBaseRef.current, local, remote);
+            const mergedSig = playlistsSignature(merged);
+            if (mergedSig !== playlistsSignature(remote) || (!stored && merged.length > 0)) {
+                await withTimeout(dbPlaylists.setAll(merged), 15000);
+                publish('playlists');
+            }
+            playlistsBaseRef.current = merged;
+            if (mergedSig !== playlistsSignature(local)) {
+                // `current` may already hold a change made while we were saving: merge, never overwrite
+                setPlaylists(current => hydrateFromCurrent(
+                    mergePlaylistLists(local, toLightPlaylists(current), merged),
+                    current
+                ));
+            }
+        });
+        playlistSyncChainRef.current = playlistSyncChainRef.current.then(run).catch((err) => {
+            console.error('[Playlists] sync failed:', err);
+            showToast(failMessage, { tone: 'warn', duration: 7000 });
+        });
+        return playlistSyncChainRef.current;
+    }, [showToast]);
+
     useEffect(() => {
-        const initStorageAndBoot = async () => {
+        const load = async () => {
             try { await migrateFromLocalStorage(); } catch (e) { console.warn('Migration failed', e); }
-            try { setPlaylists(await dbPlaylists.getAll()); } catch (e) { console.error('Failed to load playlists', e); }
-            setStorageLoaded(true);
+            await syncPlaylists({ failMessage: 'Listeler şu an okunamadı. Sayfayı yenileyip tekrar deneyin.' });
         };
-        initStorageAndBoot();
-    }, []);
+        // A stuck IndexedDB (seen on iOS) must not keep the app closed; the lists simply appear when they arrive
+        withTimeout(load(), 4000, null).catch(() => {}).finally(() => setStorageLoaded(true));
+
+        const unsubscribe = subscribeTabSync('playlists', () => { syncPlaylists(); });
+        const onVisible = () => { if (document.visibilityState === 'visible') syncPlaylists(); };
+        document.addEventListener('visibilitychange', onVisible);
+        return () => {
+            unsubscribe();
+            document.removeEventListener('visibilitychange', onVisible);
+        };
+    }, [syncPlaylists]);
 
     useEffect(() => {
         if (!storageLoaded) return;
+        if (playlistsSignature(toLightPlaylists(playlists)) === playlistsSignature(playlistsBaseRef.current)) return;
+        syncPlaylists();
+    }, [playlists, storageLoaded, syncPlaylists]);
 
-        const savedBookmarkRaw = safeStorage.getItem('quran_bookmark');
-        if (savedBookmarkRaw) {
-            let b; try { b = JSON.parse(savedBookmarkRaw); } catch { safeStorage.removeItem('quran_bookmark'); }
-            if (b) {
-                if (b.number && (!b.numberInSurah || !b.surahNumber)) {
-                    const coords = globalAyahToCoords(b.number);
-                    if (coords) {
-                        b = {
-                            ...b,
-                            surahNumber: coords.surahNumber,
-                            numberInSurah: coords.numberInSurah,
-                            surah: getSurahNameTR(coords.surahNumber)
-                        };
-                        safeStorage.setItem('quran_bookmark', JSON.stringify(b));
-                    }
+    // The open list was deleted (here or in another tab): never leave an empty page behind
+    useEffect(() => {
+        if (viewMode === 'playlist_view' && storageLoaded && !activePlaylist) setViewMode('playlists_list');
+    }, [viewMode, storageLoaded, activePlaylist]);
+
+    // Initial route: shared link -> "Son Okunan" surah -> first surah available
+    useEffect(() => {
+        if (!storageLoaded) return;
+
+        let saved = null;
+        const savedRaw = safeStorage.getItem('quran_bookmark');
+        if (savedRaw) {
+            try { saved = JSON.parse(savedRaw); } catch { safeStorage.removeItem('quran_bookmark'); }
+        }
+        if (saved && typeof saved === 'object') {
+            if (saved.number && (!saved.numberInSurah || !saved.surahNumber)) {
+                const coords = globalAyahToCoords(saved.number);
+                if (coords) {
+                    saved = { ...saved, ...coords, surah: getSurahNameTR(coords.surahNumber) };
+                    safeStorage.setItem('quran_bookmark', JSON.stringify(saved));
                 }
-                setBookmark(b);
             }
+            setBookmark(saved);
         }
 
-        setLoading(true);
-        setLoadingText('Sure verileri yükleniyor...');
-
-        const bootWithSurahList = (surahList) => {
-            setSurahs(surahList);
-
-            if (window.__pendingQuranRoute) {
-                const route = window.__pendingQuranRoute;
-                window.__pendingQuranRoute = null;
-                if (route.view === 'my_notes') { setViewMode('my_notes'); setLoading(false); return; }
-                if (route.view === 'playlists_list') { setViewMode('playlists_list'); setLoading(false); return; }
-                if (route.view === 'reader' && route.surahNumber) {
-                    const targetSurah = surahList.find(s => s.number === route.surahNumber);
-                    if (targetSurah) {
-                        if (route.ayahNumber) {
-                            jumpTargetRef.current = { targetSurahNumber: targetSurah.number, ayahNumber: route.ayahNumber, shouldPlay: false };
-                        }
-                        fetchSurah(targetSurah, { skipHistory: true });
-                        return;
-                    }
-                }
+        const open = (surahNumber, ayahNumber = null) => {
+            const target = surahs.find(x => x.number === Number(surahNumber));
+            if (!target) return false;
+            if (ayahNumber) {
+                jumpTargetRef.current = { targetSurahNumber: target.number, ayahNumber, shouldPlay: false };
             }
-
-            if (window.__pendingQuranSurah) {
-                const surahNum = window.__pendingQuranSurah;
-                const ayahNum = window.__pendingQuranAyah || null;
-                window.__pendingQuranSurah = null;
-                window.__pendingQuranAyah = null;
-                const targetSurah = surahList.find(s => s.number === surahNum);
-                if (targetSurah) {
-                    if (ayahNum) {
-                        jumpTargetRef.current = { targetSurahNumber: targetSurah.number, ayahNumber: ayahNum, shouldPlay: false };
-                    }
-                    fetchSurah(targetSurah, { skipHistory: true });
-                    return;
-                }
-            }
-
-            const bRaw = safeStorage.getItem('quran_bookmark');
-            if (bRaw) {
-                let bParsed; try { bParsed = JSON.parse(bRaw); } catch { safeStorage.removeItem('quran_bookmark'); }
-                if (bParsed && bParsed.surahNumber) {
-                    const targetSurah = surahList.find(s => s.number === bParsed.surahNumber);
-                    if (targetSurah) { fetchSurah(targetSurah, { skipHistory: true }); return; }
-                }
-            }
-
-            if (surahList && surahList.length > 0) {
-                if (!navigator.onLine) {
-                    (async () => {
-                        try {
-                            const hasFatiha = await bigCache.get('quran_surah_v1_1');
-                            if (hasFatiha?.ayahs?.length) {
-                                fetchSurah(surahList[0], { skipHistory: true });
-                                return;
-                            }
-                            const allKeys = await bigCache.keys();
-                            const cachedNums = allKeys
-                                .map(k => {
-                                    const m = String(k).match(/^quran_surah_v1_(\d+)$/);
-                                    return m ? parseInt(m[1], 10) : null;
-                                })
-                                .filter(n => n >= 1 && n <= 114)
-                                .sort((a, b) => a - b);
-                            const fallbackSurah = cachedNums.length > 0
-                                ? surahList.find(s => s.number === cachedNums[0])
-                                : null;
-                            fetchSurah(fallbackSurah || surahList[0], { skipHistory: true });
-                        } catch {
-                            fetchSurah(surahList[0], { skipHistory: true });
-                        }
-                    })();
-                } else {
-                    fetchSurah(surahList[0], { skipHistory: true });
-                }
-            } else {
-                setLoading(false);
-            }
+            fetchSurah(target, { skipHistory: true });
+            return true;
         };
 
-        (async () => {
-            try {
-                const cachedCatalog = await bigCache.get('quran_surah_list_v1');
-                if (Array.isArray(cachedCatalog) && cachedCatalog.length === 114) {
-                    bootWithSurahList(cachedCatalog);
-                    // Refresh silently in background if online
-                    if (navigator.onLine) {
-                        fetch(`${API_BASE}/surah`)
-                            .then(r => r.ok ? r.json() : null)
-                            .then(d => {
-                                if (Array.isArray(d?.data) && d.data.length === 114) {
-                                    setSurahs(d.data);
-                                    bigCache.set('quran_surah_list_v1', d.data).catch(() => {});
-                                }
-                            }).catch(() => {});
-                    }
-                    return;
-                }
-            } catch {}
-
-            try {
-                const res = await fetchWithRetry(`${API_BASE}/surah`);
-                const data = await res.json();
-                if (Array.isArray(data?.data) && data.data.length === 114) {
-                    bigCache.set('quran_surah_list_v1', data.data).catch(() => {});
-                    bootWithSurahList(data.data);
-                    return;
-                }
-                throw new Error('Unexpected surah list');
-            } catch (e) {
-                // 100% Offline fallback: use built-in 114-surah catalog so offline downloads ALWAYS open!
-                console.warn('[Boot] Using built-in offline surah catalog:', e);
-                bootWithSurahList(buildOfflineSurahCatalog());
-            }
-        })();
-    }, [storageLoaded, fetchSurah, showToast]);
-
-    // Persist playlists to IndexedDB (deduped so chunked hydration doesn't rewrite identical JSON!)
-    const playlistsInitialisedRef = useRef(false);
-    const lastSavedPlaylistsSigRef = useRef('');
-    useEffect(() => {
-        if (!storageLoaded) return;
-        const lightweightPlaylists = playlists.map(p => ({
-            ...p,
-            items: p.items.map(item => ({
-                number: item.number,
-                surahNumber: item.surahNumber || item.surah?.number,
-                numberInSurah: item.numberInSurah,
-                isPartial: true
-            }))
-        }));
-        const sig = JSON.stringify(lightweightPlaylists);
-        if (!playlistsInitialisedRef.current) {
-            playlistsInitialisedRef.current = true;
-            lastSavedPlaylistsSigRef.current = sig;
+        const route = window.__pendingQuranRoute;
+        window.__pendingQuranRoute = null;
+        if (route?.view === 'my_notes' || route?.view === 'playlists_list') {
+            setViewMode(route.view);
+            setLoading(false);
+            setLoadingText('');
             return;
         }
-        if (sig === lastSavedPlaylistsSigRef.current) return;
-        lastSavedPlaylistsSigRef.current = sig;
-        dbPlaylists.setAll(lightweightPlaylists).catch(e => console.error('Failed to save playlists', e));
-    }, [playlists, storageLoaded]);
+        if (route?.view === 'reader' && route.surahNumber && open(route.surahNumber, route.ayahNumber)) return;
+        if (saved?.surahNumber && open(saved.surahNumber)) return;
+        if (navigator.onLine) { open(1); return; }
+
+        // Offline without a bookmark: prefer a surah that is really on the device
+        (async () => {
+            let first = 1;
+            if (!(await readCachedSurah(1))) {
+                const stored = (await bigCache.keys())
+                    .map(k => Number(/^quran_surah_v1_(\d+)$/.exec(String(k))?.[1]))
+                    .filter(n => n >= 1 && n <= 114)
+                    .sort((x, y) => x - y);
+                if (stored.length > 0) first = stored[0];
+            }
+            open(first);
+        })();
+    }, [storageLoaded, fetchSurah, surahs]);
 
     const fetchDetailsForMatches = useCallback(async (matchesToFetch) => {
         if (!Array.isArray(matchesToFetch) || matchesToFetch.length === 0) return [];
@@ -696,110 +695,79 @@ export const QuranDataProvider = ({ children }) => {
         const uniqueSurahs = [...new Set(matchesToFetch.map(m => Number(m?.surah?.number)).filter(Boolean))];
         const cachedSurahMap = new Map();
         await Promise.all(uniqueSurahs.map(async (sNum) => {
-            try {
-                const cached = await bigCache.get(`quran_surah_v1_${sNum}`);
-                if (cached && Array.isArray(cached.ayahs) && cached.ayahs.length > 0) {
-                    cachedSurahMap.set(sNum, cached.ayahs);
-                }
-            } catch {}
+            const cached = await readCachedSurah(sNum);
+            if (cached) cachedSurahMap.set(sNum, cached.ayahs);
         }));
 
-        const editionsStr = `${EDITIONS.arabic},${EDITIONS.transliteration},${EDITIONS.tr_diyanet},${EDITIONS.tr_yazir},${EDITIONS.tr_ates},${EDITIONS.tr_ozturk},${EDITIONS.tr_yildirim},${EDITIONS.tr_yuksel},${EDITIONS.audio}`;
         const promises = matchesToFetch.map(async (match) => {
             const sNum = Number(match?.surah?.number);
             const aNum = Number(match?.numberInSurah);
-            const cachedList = cachedSurahMap.get(sNum);
-            if (cachedList) {
-                const hit = cachedList.find(a => Number(a.numberInSurah) === aNum);
-                if (hit) return hit;
-            }
+            const hit = cachedSurahMap.get(sNum)?.[aNum - 1];
+            if (hit) return hit;
             if (!navigator.onLine) return null;
             try {
-                const res = await fetchWithRetry(`${API_BASE}/ayah/${sNum}:${aNum}/editions/${editionsStr}`);
-                const data = await res.json();
-                const d = data.data;
-                return {
-                    number: d[0].number,
-                    numberInSurah: d[0].numberInSurah,
-                    surahName: getSurahNameTR(sNum),
-                    surahNumber: sNum,
-                    text: d[0].text,
-                    transliteration: d[1].text,
-                    diyanet: d[2].text,
-                    yazir: d[3].text,
-                    ates: d[4].text,
-                    ozturk: d[5].text,
-                    yildirim: d[6].text,
-                    yuksel: d[7].text,
-                    audio: d[8].audio
-                };
-            } catch { return null; }
+                return await fetchVerseText(sNum, aNum, {
+                    onSurah: (surah) => {
+                        if (cachedSurahMap.has(sNum)) return;
+                        cachedSurahMap.set(sNum, surah.ayahs);
+                        keepSurah(sNum, surah);
+                    }
+                });
+            } catch (err) {
+                console.warn(`[Ayah] ${sNum}:${aNum} alınamadı:`, err);
+                return null;
+            }
         });
         return (await Promise.all(promises)).filter(Boolean);
     }, []);
 
-    // Hydrate partial items in active playlist (cancellable on playlist switch!)
+    // Load the verse texts of the open list, five at a time. Whatever fails stays marked and is tried again
+    // when the list is reopened or the connection comes back.
+    const [onlineTick, setOnlineTick] = useState(0);
+    const hydrationTriedRef = useRef({ scope: '', numbers: new Set() });
     useEffect(() => {
-        if (!activePlaylist || !activePlaylist.items.some(i => i.isPartial)) return;
-        const partials = activePlaylist.items.filter(i => i.isPartial);
-        const uniquePartials = [...new Map(partials.map(item => [item.number, item])).values()];
-        if (uniquePartials.length === 0) return;
+        const onOnline = () => setOnlineTick(t => t + 1);
+        window.addEventListener('online', onOnline);
+        return () => window.removeEventListener('online', onOnline);
+    }, []);
 
+    const hydrationScope = activePlaylist ? `${activePlaylist.id}|${onlineTick}` : '';
+    const nextPartialsKey = useMemo(() => {
+        if (!activePlaylist) return '';
+        const tried = hydrationTriedRef.current.scope === hydrationScope ? hydrationTriedRef.current.numbers : new Set();
+        return [...new Set(activePlaylist.items.filter(i => i.isPartial && !tried.has(Number(i.number))).map(i => Number(i.number)))]
+            .slice(0, 5)
+            .join(',');
+    }, [activePlaylist, hydrationScope]);
+
+    useEffect(() => {
+        if (hydrationTriedRef.current.scope !== hydrationScope) {
+            hydrationTriedRef.current = { scope: hydrationScope, numbers: new Set() };
+        }
+        if (!activePlaylist || !nextPartialsKey) return;
+        const numbers = nextPartialsKey.split(',').map(Number);
+        const playlistId = activePlaylist.id;
+        const isCurated = !!activePlaylist.isCurated;
         let cancelled = false;
-        const targetPlaylistId = activePlaylist.id;
-        const targetIsCurated = !!activePlaylist.isCurated;
 
-        const hydrate = async () => {
-            setLoadingText('Liste detayları güncelleniyor...');
-            try {
-                for (let i = 0; i < uniquePartials.length; i += 5) {
-                    if (cancelled) return;
-                    const chunk = uniquePartials.slice(i, i + 5);
-                    const chunkIds = new Set(chunk.map(c => c.number));
-                    const matches = chunk.map(p => ({ surah: { number: p.surahNumber }, numberInSurah: p.numberInSurah }));
-                    const applyChunkUpdate = (chunkMap, clearUnresolved) => {
-                        const mergeItems = (items) => items.map(item => {
-                            if (chunkMap[item.number]) return chunkMap[item.number];
-                            if (clearUnresolved && chunkIds.has(item.number)) {
-                                const { isPartial, ...rest } = item;
-                                return rest;
-                            }
-                            return item;
-                        });
-                        if (targetIsCurated) {
-                            setCuratedCollection(prev => prev && prev.id === targetPlaylistId
-                                ? { ...prev, items: mergeItems(prev.items) }
-                                : prev
-                            );
-                        } else {
-                            setPlaylists(prev => prev.map(p => String(p.id) === String(targetPlaylistId)
-                                ? { ...p, items: mergeItems(p.items) }
-                                : p
-                            ));
-                        }
-                    };
-                    try {
-                        const details = await fetchDetailsForMatches(matches);
-                        if (cancelled) return;
-                        const chunkMap = {};
-                        details.forEach(d => { chunkMap[d.number] = d; });
-                        // Keep isPartial: true when offline so reconnecting automatically hydrates the missing ayahs
-                        applyChunkUpdate(chunkMap, navigator.onLine !== false);
-                    } catch {
-                        if (!cancelled && navigator.onLine !== false) applyChunkUpdate({}, true);
-                    }
-                }
-            } finally {
-                if (!cancelled) {
-                    setLoadingText('');
-                }
+        (async () => {
+            const matches = numbers.map(globalAyahToCoords).filter(Boolean)
+                .map(c => ({ surah: { number: c.surahNumber }, numberInSurah: c.numberInSurah }));
+            const details = await fetchDetailsForMatches(matches).catch(() => []);
+            if (cancelled) return;
+            numbers.forEach(n => hydrationTriedRef.current.numbers.add(n));
+            const loaded = new Map(details.map(d => [Number(d.number), d]));
+            // A new items array is made even when nothing loaded, so the next five are tried
+            const mergeItems = (items) => items.map(item => loaded.get(Number(item.number)) || item);
+            if (isCurated) {
+                setCuratedCollection(prev => (prev && prev.id === playlistId ? { ...prev, items: mergeItems(prev.items) } : prev));
+            } else {
+                setPlaylists(prev => prev.map(p => (String(p.id) === String(playlistId) ? { ...p, items: mergeItems(p.items) } : p)));
             }
-        };
-        hydrate();
-        return () => {
-            cancelled = true;
-        };
-    }, [activePlaylist?.id, fetchDetailsForMatches]);
+        })();
+        return () => { cancelled = true; };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [hydrationScope, nextPartialsKey, fetchDetailsForMatches]);
 
     // Jump to Juz (1-30)
     const jumpToJuz = useCallback((juzNumber, { preserveSearchQuery = false } = {}) => {
@@ -814,56 +782,23 @@ export const QuranDataProvider = ({ children }) => {
     }, [surahs, fetchSurah, showToast]);
 
     // Jump to Mushaf Page (1-604)
-    const jumpToPage = useCallback(async (pageNumber, { preserveSearchQuery = false } = {}) => {
+    const jumpToPage = useCallback((pageNumber, { preserveSearchQuery = false } = {}) => {
         const pNum = parseInt(pageNumber, 10);
-        if (!(pNum >= 1 && pNum <= 604)) {
-            showToast('Sayfa numarası 1 ile 604 arasında olmalıdır.');
+        const start = firstAyahOfPage(pNum);
+        if (!start) {
+            showToast(`Sayfa numarası 1 ile ${MUSHAF_PAGE_COUNT} arasında olmalıdır.`);
             return;
         }
-        const reqId = ++pageJumpReqIdRef.current;
-        try {
-            let pages = pageMetaCacheRef.current || await bigCache.get('quran_meta_pages_v1');
-            if (reqId !== pageJumpReqIdRef.current) return;
-            if (!Array.isArray(pages) || pages.length < 604) {
-                if (!navigator.onLine) {
-                    showToast('Mushaf sayfa haritası çevrimdışı için henüz indirilmemiş.');
-                    return;
-                }
-                setLoadingText('Mushaf sayfa haritası indiriliyor...');
-                const res = await fetchWithRetry(`${API_BASE}/meta`, {}, 2, 400);
-                const data = await res.json();
-                if (reqId !== pageJumpReqIdRef.current) return;
-                pages = data?.data?.pages?.references || null;
-                setLoadingText('');
-                if (Array.isArray(pages) && pages.length >= 604) {
-                    bigCache.set('quran_meta_pages_v1', pages).catch(() => {});
-                }
-            }
-            if (!Array.isArray(pages) || !pages[pNum - 1]) {
-                showToast('Sayfa bilgisi alınamadı.');
-                return;
-            }
-            pageMetaCacheRef.current = pages;
-            const ref = pages[pNum - 1];
-            const targetSurah = surahs.find(s => s.number === ref.surah);
-            if (!targetSurah) return;
-            setActivePageNumber(pNum);
-            jumpTargetRef.current = { targetSurahNumber: targetSurah.number, ayahNumber: ref.ayah, shouldPlay: false };
-            fetchSurah(targetSurah, { preserveSearchQuery });
-            showToast(`Sayfa ${pNum} — ${getSurahNameTR(ref.surah)} ${ref.ayah}. Ayet`);
-        } catch (e) {
-            if (reqId === pageJumpReqIdRef.current) {
-                setLoadingText('');
-                console.error('jumpToPage failed:', e);
-                showToast('Mushaf sayfasına gidilemedi.');
-            }
-        }
+        setActivePageNumber(pNum);
+        jumpTargetRef.current = { targetSurahNumber: start.surah, ayahNumber: start.ayah, shouldPlay: false };
+        fetchSurah(surahs[start.surah - 1], { preserveSearchQuery });
+        showToast(`Sayfa ${pNum} — ${getSurahNameTR(start.surah)} ${start.ayah}. Ayet`);
     }, [surahs, fetchSurah, showToast]);
 
     const currentMushafPage = activePageNumber || ayahs[0]?.page || null;
     const goToNextPage = useCallback(() => {
         const cur = activePageNumber || ayahsRef.current[0]?.page || 1;
-        if (cur < 604) jumpToPage(cur + 1);
+        if (cur < MUSHAF_PAGE_COUNT) jumpToPage(cur + 1);
     }, [activePageNumber, jumpToPage]);
 
     const goToPrevPage = useCallback(() => {
@@ -992,7 +927,6 @@ export const QuranDataProvider = ({ children }) => {
     }, []);
 
     const exitSearch = useCallback(() => {
-        searchAbortControllerRef.current?.abort();
         searchRequestIdRef.current++;
         setSearchQuery('');
         setCurrentSearchTerm('');
@@ -1008,6 +942,16 @@ export const QuranDataProvider = ({ children }) => {
         }
     }, []);
 
+    // Phone "Back" on the search results closes the search instead of leaving the app
+    const exitSearchRef = useRef(exitSearch);
+    exitSearchRef.current = exitSearch;
+    useEffect(() => {
+        if (viewMode !== 'search') return;
+        window.__overlayRegistry?.push(SEARCH_OVERLAY_ID, () => exitSearchRef.current());
+        // Does nothing when Back or navigate() has already taken the entry off
+        return () => { window.__overlayRegistry?.pop(SEARCH_OVERLAY_ID); };
+    }, [viewMode]);
+
     const jumpToSurahAyah = useCallback((surahNumber, ayahNumber = 1, { stopAudio = false, preserveSearchQuery = false } = {}) => {
         const sNum = Number(surahNumber);
         const aNum = Number(ayahNumber) || 1;
@@ -1018,20 +962,88 @@ export const QuranDataProvider = ({ children }) => {
             return false;
         }
         if (stopAudio) audioHooksRef.current.stopForNavigation?.();
-        if (sNum === activeSurahRef.current?.number && ayahsRef.current.length > 0) {
-            jumpTargetRef.current = { targetSurahNumber: sNum, ayahNumber: aNum, shouldPlay: false };
-            fetchSurah(sInfo, { preserveSearchQuery });
-        } else {
-            if (aNum > 1) jumpTargetRef.current = { targetSurahNumber: sNum, ayahNumber: aNum, shouldPlay: false };
-            fetchSurah(sInfo, { preserveSearchQuery });
-        }
+        const isShown = Number(ayahsRef.current[0]?.surahNumber) === sNum;
+        // Always set or clear it, so an older jump to another verse of this surah can never win
+        jumpTargetRef.current = (aNum > 1 || isShown)
+            ? { targetSurahNumber: sNum, ayahNumber: aNum, shouldPlay: false }
+            : null;
+        fetchSurah(sInfo, { preserveSearchQuery });
         return true;
     }, [surahs, fetchSurah, showToast]);
 
+    /**
+     * The full-text index: from memory, from the device, or built once from the server.
+     * All searches share ONE download; typing on never cancels or restarts it.
+     */
+    const ensureSearchIndex = useCallback(() => {
+        if (fullQuranIndexRef.current) return Promise.resolve(fullQuranIndexRef.current);
+        if (searchIndexPromiseRef.current) return searchIndexPromiseRef.current;
+
+        const build = async () => {
+            const CACHE_KEY = 'quran_index_v3';
+            const cached = await bigCache.get(CACHE_KEY);
+            if (Array.isArray(cached) && cached.length === 6236 && cached.every(x => x?.surah?.number && x.number && x.numberInSurah)) {
+                const isCurrentForm = typeof cached[0].normalizedText === 'string'
+                    && !cached.slice(0, 50).some(x => normalizeText(x.normalizedText) !== x.normalizedText);
+                if (isCurrentForm) {
+                    fullQuranIndexRef.current = cached;
+                    return cached;
+                }
+            }
+            if (!navigator.onLine) {
+                const err = new Error('offline');
+                err.name = 'OfflineIndexError';
+                throw err;
+            }
+
+            let textsByKey; // { diyanet: [[verse texts of surah 1], ...], ... }
+            let complete = true;
+            searchIndexProgressRef.current?.(0, BULK_TEXT_COUNT);
+            const own = await fetchOwnFullText();
+            if (own) {
+                searchIndexProgressRef.current?.(BULK_TEXT_COUNT, BULK_TEXT_COUNT);
+                textsByKey = Object.fromEntries(TEXT_FIELDS.map(f => [f === 'text' ? 'arabic' : f, own.map(s => s.ayahs.map(a => a[f]))]));
+            } else {
+                const loaded = await fetchSearchTextsFromApi({ onProgress: (done, total) => searchIndexProgressRef.current?.(done, total) });
+                if (loaded.length === 0) throw new Error('Hiçbir meal indirilemedi.');
+                textsByKey = Object.fromEntries(loaded.map(({ key, surahs: list }) => [key, list.map(s => (s.ayahs || []).map(a => a?.text || ''))]));
+                complete = loaded.length === BULK_TEXT_COUNT;
+                if (!complete) {
+                    // Usable now, but not remembered: the next search tries to complete it
+                    showToast(`${BULK_TEXT_COUNT - loaded.length} metin indirilemedi; arama sonuçları eksik olabilir.`, { tone: 'warn', duration: 6000 });
+                }
+            }
+
+            const index = [];
+            const keys = Object.keys(textsByKey);
+            let number = 0;
+            AYAH_COUNTS.forEach((count, i) => {
+                for (let j = 0; j < count; j++) {
+                    const combined = keys.map((key) => {
+                        const raw = textsByKey[key][i]?.[j] || '';
+                        return key === 'arabic' ? stripArabicDiacritics(raw) : raw;
+                    }).join(' ');
+                    index.push({ surah: { number: i + 1 }, number: ++number, numberInSurah: j + 1, normalizedText: normalizeText(combined) });
+                }
+            });
+
+            if (complete) {
+                fullQuranIndexRef.current = index;
+                // Only a complete index is kept on the device
+                bigCache.set(CACHE_KEY, index)
+                    .then(() => Promise.all([bigCache.remove('quran_index_v2'), bigCache.remove('quran_index_v2_ts')]))
+                    .then(() => (own ? keepAllSurahsQuietly(own) : null))
+                    .catch(() => {});
+            }
+            return index;
+        };
+
+        const promise = build().finally(() => { searchIndexPromiseRef.current = null; });
+        searchIndexPromiseRef.current = promise;
+        return promise;
+    }, [showToast]);
+
     const handleSearch = useCallback(async (queryRaw, { isSubmit = false } = {}) => {
-        searchAbortControllerRef.current?.abort();
-        const controller = new AbortController();
-        searchAbortControllerRef.current = controller;
         const currentRequestId = ++searchRequestIdRef.current;
         searchLoadedOffsetRef.current = 0;
         loadingMoreSearchPromiseRef.current = null;
@@ -1057,7 +1069,7 @@ export const QuranDataProvider = ({ children }) => {
             setSearchQuery(queryRaw);
             if (isSubmit) saveRecentSearch(trimmed);
             setSearching(true);
-            await jumpToPage(analysis.page, { preserveSearchQuery: true });
+            jumpToPage(analysis.page, { preserveSearchQuery: true });
             if (currentRequestId === searchRequestIdRef.current) {
                 setSearching(false);
             }
@@ -1096,116 +1108,25 @@ export const QuranDataProvider = ({ children }) => {
         setSearchTerms(analysis.terms || []);
         setSearchSuggestions({ surahId: bareSurahSuggestion, scopeOffer: null });
 
+        // Progress of the (shared) first-time index download is shown by the newest search only
+        searchIndexProgressRef.current = (done, total) => {
+            if (currentRequestId === searchRequestIdRef.current) setLoadingText(`Mealler hazırlanıyor (${done}/${total})...`);
+        };
+
         try {
-            let quranData = fullQuranIndexRef.current;
-            if (!quranData) {
-                const CACHE_KEY = 'quran_index_v3';
-                let cached = null;
-                try {
-                    cached = await bigCache.get(CACHE_KEY);
-                } catch {}
-
-                if (cached && Array.isArray(cached) && cached.length >= 114) {
-                    const alreadySlim = !cached[0]?.text && typeof cached[0]?.normalizedText === 'string';
-                    const needsReNorm = !alreadySlim || cached.slice(0, 50).some(
-                        item => typeof item?.normalizedText === 'string' && normalizeText(item.normalizedText) !== item.normalizedText
-                    );
-                    if (!needsReNorm) {
-                        quranData = cached;
-                    } else {
-                        quranData = cached.map(item => ({
-                            surah: item.surah,
-                            number: item.number,
-                            numberInSurah: item.numberInSurah,
-                            normalizedText: normalizeText(item.normalizedText || item.text || '')
-                        }));
-                        bigCache.set(CACHE_KEY, quranData).catch(() => {});
-                    }
-                    fullQuranIndexRef.current = quranData;
-                }
-
-                if (!quranData) {
-                    if (!navigator.onLine) {
-                        showToast('Arama indeksi çevrimdışı için henüz indirilmemiş.');
-                        setSearching(false);
-                        setLoadingText('');
-                        if (viewModeRef.current === 'search') setViewMode(lastNonSearchViewRef.current || 'reader');
-                        return;
-                    }
-                    setLoadingText('Mealler hazırlanıyor (0/8)...');
-                    try {
-                        const editionsToFetch = [
-                            { key: 'diyanet', ed: EDITIONS.tr_diyanet },
-                            { key: 'yazir', ed: EDITIONS.tr_yazir },
-                            { key: 'ates', ed: EDITIONS.tr_ates },
-                            { key: 'ozturk', ed: EDITIONS.tr_ozturk },
-                            { key: 'yildirim', ed: EDITIONS.tr_yildirim },
-                            { key: 'yuksel', ed: EDITIONS.tr_yuksel },
-                            { key: 'transliteration', ed: EDITIONS.transliteration },
-                            { key: 'arabic', ed: EDITIONS.arabic }
-                        ];
-
-                        let doneCount = 0;
-                        const settled = await Promise.allSettled(
-                            editionsToFetch.map(async ({ key, ed }) => {
-                                const res = await fetchWithRetry(`${API_BASE}/quran/${ed}`, { signal: controller.signal }, 2, 400);
-                                const data = await res.json();
-                                doneCount++;
-                                if (!controller.signal.aborted && currentRequestId === searchRequestIdRef.current) {
-                                    setLoadingText(`Mealler hazırlanıyor (${doneCount}/${editionsToFetch.length})...`);
-                                }
-                                return { key, surahs: data?.data?.surahs || null };
-                            })
-                        );
-
-                        if (controller.signal.aborted || currentRequestId !== searchRequestIdRef.current) return;
-
-                        const loaded = settled
-                            .filter(r => r.status === 'fulfilled' && Array.isArray(r.value?.surahs) && r.value.surahs.length === 114)
-                            .map(r => r.value);
-
-                        if (loaded.length === 0) throw new Error('Hiçbir meal indirilemedi.');
-
-                        quranData = [];
-                        const baseSurahs = loaded[0].surahs;
-                        for (let i = 0; i < baseSurahs.length; i++) {
-                            const sBase = baseSurahs[i];
-                            for (let j = 0; j < sBase.ayahs.length; j++) {
-                                const combinedText = loaded.map(({ key, surahs: edSurahs }) => {
-                                    const raw = edSurahs[i]?.ayahs?.[j]?.text || '';
-                                    return key === 'arabic' ? stripArabicDiacritics(raw) : raw;
-                                }).join(' ');
-                                quranData.push({
-                                    surah: { number: sBase.number },
-                                    number: sBase.ayahs[j].number,
-                                    numberInSurah: sBase.ayahs[j].numberInSurah,
-                                    normalizedText: normalizeText(combinedText)
-                                });
-                            }
-                        }
-
-                        // Persist to IndexedDB ONLY when all 8 editions loaded cleanly (all 114 surahs present)
-                        if (loaded.length === editionsToFetch.length && quranData.length >= 114) {
-                            try {
-                                await bigCache.set(CACHE_KEY, quranData);
-                                await bigCache.remove('quran_index_v2');
-                                await bigCache.remove('quran_index_v2_ts');
-                            } catch {}
-                            fullQuranIndexRef.current = quranData;
-                        }
-                    } catch (err) {
-                        if (err?.name === 'AbortError' || controller.signal.aborted) return;
-                        console.error('Indexing failed:', err);
-                        showToast('Arama hazırlanamadı: ' + err.message);
-                        setSearching(false);
-                        setLoadingText('');
-                        if (viewModeRef.current === 'search') setViewMode(lastNonSearchViewRef.current || 'reader');
-                        return;
-                    }
-                }
+            let quranData;
+            try {
+                quranData = await ensureSearchIndex();
+            } catch (err) {
+                if (currentRequestId !== searchRequestIdRef.current) return;
+                console.error('Indexing failed:', err);
+                showToast(err?.name === 'OfflineIndexError'
+                    ? 'Arama indeksi çevrimdışı için henüz indirilmemiş.'
+                    : 'Arama hazırlanamadı. Bağlantınızı kontrol edip tekrar deneyin.', { tone: 'warn', duration: 5000 });
+                if (viewModeRef.current === 'search') setViewMode(lastNonSearchViewRef.current || 'reader');
+                return;
             }
-
-            if (controller.signal.aborted || currentRequestId !== searchRequestIdRef.current) return;
+            if (currentRequestId !== searchRequestIdRef.current) return;
 
             const terms = analysis.terms || [];
             const fullMatches = terms.length > 0
@@ -1224,8 +1145,6 @@ export const QuranDataProvider = ({ children }) => {
                 }
                 if (count > 0) scopeOffer = { surahId, remainder, count };
             }
-
-            if (currentRequestId !== searchRequestIdRef.current) return;
 
             const scopedForInitial = analysis.scopedSurahId
                 ? fullMatches.filter(m => Number(m.surah?.number) === Number(analysis.scopedSurahId))
@@ -1249,14 +1168,14 @@ export const QuranDataProvider = ({ children }) => {
             }
             return 'search';
         } catch (e) {
-            if (e?.name !== 'AbortError') console.error('Search error:', e);
+            console.error('Search error:', e);
         } finally {
             if (currentRequestId === searchRequestIdRef.current) {
                 setSearching(false);
                 setLoadingText('');
             }
         }
-    }, [sortType, fetchDetailsForMatches, jumpToJuz, jumpToPage, jumpToSurahAyah, exitSearch, saveRecentSearch, showToast]);
+    }, [sortType, ensureSearchIndex, fetchDetailsForMatches, jumpToJuz, jumpToPage, jumpToSurahAyah, exitSearch, saveRecentSearch, showToast]);
 
     const rawMatchesRef = useRef(rawMatches);
     rawMatchesRef.current = rawMatches;
@@ -1277,11 +1196,13 @@ export const QuranDataProvider = ({ children }) => {
             try {
                 const newDetails = await fetchDetailsForMatches(nextBatch);
                 if (reqId !== searchRequestIdRef.current) return [];
-                searchLoadedOffsetRef.current = startOffset + nextBatch.length;
                 const ordered = nextBatch.map(m => newDetails.find(d =>
                     Number(d.number) === Number(m.number)
                     || (Number(d.surahNumber) === Number(m.surah?.number) && Number(d.numberInSurah) === Number(m.numberInSurah))
                 )).filter(Boolean);
+                // Nothing arrived (connection lost): stay here, so these results are tried again on the next scroll
+                if (ordered.length === 0) return [];
+                searchLoadedOffsetRef.current = startOffset + nextBatch.length;
                 setDetailedResults(prev => {
                     const existing = new Set(prev.map(x => x.number));
                     const unique = ordered.filter(x => !existing.has(x.number));
@@ -1352,8 +1273,20 @@ export const QuranDataProvider = ({ children }) => {
                 audioHooksRef.current.stopForNavigation?.();
             }
             if (state.view) {
-                if (state.view === 'playlists_list' && activePlaylistIdRef.current) setViewMode('playlist_view');
-                else setViewMode(state.view);
+                if (state.view === 'playlist_view') {
+                    // Forward to a list: open the same one again if it still exists
+                    const id = String(state.playlistId ?? '');
+                    const curated = CURATED_COLLECTIONS.find(c => c.id === id);
+                    const mine = playlistsStateRef.current.find(p => String(p.id) === id);
+                    if (String(curatedCollectionRef.current?.id ?? activePlaylistIdRef.current ?? '') !== id) {
+                        if (curated) setActivePlaylist({ ...curated, isCurated: true, items: curated.items.map(it => ({ ...it })) });
+                        else setActivePlaylist(mine || null);
+                    }
+                    setViewMode(curated || mine ? 'playlist_view' : 'playlists_list');
+                } else {
+                    if (state.view === 'playlists_list') setActivePlaylist(null);
+                    setViewMode(state.view);
+                }
 
                 if (state.view === 'reader' && state.surahNumber) {
                     const targetSurahNum = Number(state.surahNumber);
@@ -1369,6 +1302,10 @@ export const QuranDataProvider = ({ children }) => {
                         } else if (!surahs.length) {
                             window.__pendingQuranRoute = { view: 'reader', surahNumber: targetSurahNum, ayahNumber: targetAyahNum };
                         }
+                    } else if (targetAyahNum && Number(ayahs[0]?.surahNumber) !== targetSurahNum) {
+                        // That surah is still loading: only change which verse it will open at
+                        jumpTargetRef.current = { targetSurahNumber: targetSurahNum, ayahNumber: targetAyahNum, shouldPlay: false };
+                        if (!surahRequestRef.current) fetchSurah(activeSurah, { skipHistory });
                     } else if (targetAyahNum && ayahs.length > 0) {
                         const target = ayahs.find(a => a.numberInSurah === targetAyahNum);
                         if (target) {
@@ -1391,7 +1328,7 @@ export const QuranDataProvider = ({ children }) => {
             window.dispatchQuranNavigation = null;
             window.__getActiveQuranRoute = null;
         };
-    }, [surahs, activeSurah, ayahs, searchQuery, fetchSurah, handleSearch, scheduleJumpScroll]);
+    }, [surahs, activeSurah, ayahs, searchQuery, fetchSurah, handleSearch, scheduleJumpScroll, setActivePlaylist]);
 
     // Fetch & cache Uthmani or Tajweed script text for activeSurah on demand (0 extra calls in 'simple' mode)
     const activeScript = viewPrefs?.arabicScript || 'simple';
@@ -1401,8 +1338,7 @@ export const QuranDataProvider = ({ children }) => {
             setLoadingScript(false);
             return;
         }
-        const scriptDef = ARABIC_SCRIPTS.find(s => s.id === activeScript);
-        if (!scriptDef) { setScriptState({ surahNumber: null, map: null }); return; }
+        if (!ARABIC_SCRIPTS.some(s => s.id === activeScript)) { setScriptState({ surahNumber: null, map: null }); return; }
 
         let cancelled = false;
         const controller = new AbortController();
@@ -1416,7 +1352,8 @@ export const QuranDataProvider = ({ children }) => {
             setLoadingScript(true);
             try {
                 const cached = await bigCache.get(cacheKey);
-                if (!cancelled && cached && typeof cached === 'object') {
+                if (cancelled) return;
+                if (cached && typeof cached === 'object' && Object.keys(cached).length === AYAH_COUNTS[sNum - 1]) {
                     setScriptState({ surahNumber: sNum, map: cached });
                     setLoadingScript(false);
                     return;
@@ -1425,12 +1362,8 @@ export const QuranDataProvider = ({ children }) => {
                     if (!cancelled) { setScriptState({ surahNumber: sNum, map: null }); setLoadingScript(false); }
                     return;
                 }
-                const res = await fetchWithRetry(`${API_BASE}/surah/${sNum}/${scriptDef.edition}`, { signal: controller.signal });
-                const data = await res.json();
+                const map = await fetchScriptText(sNum, activeScript, { signal: controller.signal });
                 if (cancelled) return;
-                const list = data?.data?.ayahs || [];
-                const map = {};
-                list.forEach(a => { map[a.numberInSurah] = a.text; });
                 setScriptState({ surahNumber: sNum, map });
                 bigCache.set(cacheKey, map).catch(() => {});
             } catch (err) {
@@ -1456,13 +1389,13 @@ export const QuranDataProvider = ({ children }) => {
         allSearchMatches, searchSurahFilter, setSearchSurahFilter, searchSuggestions,
         recentSearches, removeRecentSearch, clearRecentSearches,
         rawMatches, setRawMatches, detailedResults, setDetailedResults, fetchDetailsForMatches, loadMoreSearchResults,
-        playlists, setPlaylists, renamePlaylist, movePlaylistItem, selectedAyahs, setSelectedAyahs, activePlaylist, setActivePlaylist, openCuratedCollection, curatedCollectionRef,
+        storageLoaded, playlists, setPlaylists, renamePlaylist, movePlaylistItem, selectedAyahs, setSelectedAyahs, activePlaylist, setActivePlaylist, openPlaylist, closePlaylist, openCuratedCollection, curatedCollectionRef,
         bookmark, setBookmark, ribbons, setRibbonBookmark, clearRibbonBookmark, reloadBookmarkFromStorage,
         loading, loadingText, fetchError, setFetchError, searching,
         displayLimit, setDisplayLimit, playlistLimit, setPlaylistLimit,
         jumpTargetRef, skipDisplayResetRef, autoPlayAfterLoadRef, nextSurahCacheRef, clearJumpScrollTimers,
         navigate, jumpToJuz, jumpToPage, currentMushafPage, goToNextPage, goToPrevPage,
-        scrollPositionsRef, expandedTafsirsRef, expandedNotesRef, cachedFootnotesRef, cachedDiyanetRef,
+        scrollPositionsRef, expandedTafsirsRef, expandedNotesRef, cachedDiyanetRef,
         audioHooksRef
     }), [
         surahs, sortedSurahs, ayahs, scriptTexts, loadingScript, wbwBySurah, loadWbwForSurah, viewMode, activeSurah, fetchSurah,
@@ -1470,7 +1403,7 @@ export const QuranDataProvider = ({ children }) => {
         allSearchMatches, searchSurahFilter, searchSuggestions,
         recentSearches, removeRecentSearch, clearRecentSearches,
         rawMatches, detailedResults, fetchDetailsForMatches, loadMoreSearchResults,
-        playlists, renamePlaylist, movePlaylistItem, selectedAyahs, activePlaylist, setActivePlaylist, openCuratedCollection,
+        playlists, renamePlaylist, movePlaylistItem, selectedAyahs, activePlaylist, setActivePlaylist, openPlaylist, closePlaylist, openCuratedCollection,
         bookmark, ribbons, setRibbonBookmark, clearRibbonBookmark, reloadBookmarkFromStorage, loading, loadingText, fetchError, searching,
         displayLimit, playlistLimit, clearJumpScrollTimers, navigate, jumpToJuz, jumpToPage, currentMushafPage, goToNextPage, goToPrevPage
     ]);

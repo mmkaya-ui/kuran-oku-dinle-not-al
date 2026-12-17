@@ -1,14 +1,19 @@
 import { describe, it, expect } from 'vitest';
 import {
+    DEFAULT_SHARE_OPTIONS,
+    SHARE_CARD_FRAMES,
+    SHARE_CARD_PATTERNS,
     SHARE_CARD_THEMES,
     SHARE_CARD_FORMATS,
+    cleanShareOptions,
     wrapTextLines,
     renderAyahShareCanvas
 } from '../../src/quran/shareCardGenerator.js';
 
 describe('shareCardGenerator', () => {
-    it('defines emerald, parchment, and night themes plus square & story formats', () => {
-        expect(Object.keys(SHARE_CARD_THEMES)).toEqual(['emerald', 'parchment', 'night']);
+    it('keeps the first themes and formats (people have them remembered) and offers more', () => {
+        expect(Object.keys(SHARE_CARD_THEMES).slice(0, 3)).toEqual(['emerald', 'parchment', 'night']);
+        expect(Object.keys(SHARE_CARD_THEMES).length).toBeGreaterThanOrEqual(8);
         expect(SHARE_CARD_FORMATS.square).toMatchObject({ width: 1080, height: 1080 });
         expect(SHARE_CARD_FORMATS.story).toMatchObject({ width: 1080, height: 1920 });
     });
@@ -81,5 +86,65 @@ describe('shareCardGenerator', () => {
                 expect(d.y).toBeLessThan(footerY - 30);
             }
         }
+    });
+
+    const recordingCanvas = () => {
+        const texts = [];
+        const calls = { fillRect: 0, drawImage: 0 };
+        let size = 30;
+        const ctx = new Proxy({
+            createLinearGradient: () => ({ addColorStop: () => {} }),
+            measureText: (t) => ({ width: String(t || '').length * size * 0.52 }),
+            fillText: (text, x, y) => { texts.push({ text, x, y }); },
+            fillRect: () => { calls.fillRect++; },
+            drawImage: () => { calls.drawImage++; }
+        }, {
+            get: (target, key) => (key in target ? target[key] : () => {}),
+            set: (target, key, value) => {
+                if (key === 'font') size = Number(/(\d+)px/.exec(value)[1]);
+                return true;
+            }
+        });
+        return { canvas: { getContext: () => ctx }, texts, calls };
+    };
+    const verse = { arabic: 'اللَّهُ لَا إِلَٰهَ', meal: 'Örnek meal', transliteration: 'Allâhu lâ ilâhe', surahName: 'Bakara', surahNumber: 2, ayahNumber: 255 };
+
+    it('writes the address of the verse on every possible card', () => {
+        for (const themeId of Object.keys(SHARE_CARD_THEMES)) {
+            for (const formatId of Object.keys(SHARE_CARD_FORMATS)) {
+                for (const patternId of Object.keys(SHARE_CARD_PATTERNS)) {
+                    for (const showQr of [true, false]) {
+                        const { canvas, texts } = recordingCanvas();
+                        renderAyahShareCanvas(canvas, { ...verse, themeId, formatId, patternId, showQr, frameId: Object.keys(SHARE_CARD_FRAMES)[texts.length % 3] });
+                        expect(texts.map(t => t.text)).toContain('kurantalebesi.org/a/2/255');
+                        expect(texts.every(t => t.y > 0 && t.y < canvas.height)).toBe(true);
+                    }
+                }
+            }
+        }
+    });
+
+    it('shows only the chosen texts, the own note and the own photo', () => {
+        const { canvas, texts, calls } = recordingCanvas();
+        renderAyahShareCanvas(canvas, { ...verse, showArabic: false, showTransliteration: true, showMeal: false, note: 'Hayırlı cumalar', photo: { width: 800, height: 600 } });
+        const all = texts.map(t => t.text).join(' | ');
+        expect(all).toContain('Allâhu lâ ilâhe');
+        expect(all).toContain('Hayırlı cumalar');
+        expect(all).not.toContain('Örnek meal');
+        expect(all).not.toContain('Meali •'); // no translation on the card, so no translator is named
+        expect(calls.drawImage).toBe(1);
+    });
+
+    it('says when a verse had to be shortened', () => {
+        const { canvas } = recordingCanvas();
+        expect(renderAyahShareCanvas(canvas, verse).shortened).toBe(false);
+        expect(renderAyahShareCanvas(canvas, { ...verse, meal: 'uzun metin '.repeat(900) }).shortened).toBe(true);
+    });
+
+    it('survives damaged remembered choices', () => {
+        expect(cleanShareOptions(null)).toEqual(DEFAULT_SHARE_OPTIONS);
+        expect(cleanShareOptions('x')).toEqual(DEFAULT_SHARE_OPTIONS);
+        expect(cleanShareOptions({ themeId: 'constructor', formatId: 7, align: {} })).toMatchObject({ themeId: 'emerald', formatId: 'square', align: 'center' });
+        expect(cleanShareOptions({ showArabic: false, showMeal: false, showTransliteration: false }).showMeal).toBe(true);
     });
 });

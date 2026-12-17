@@ -9,14 +9,18 @@ import {
 import {
     clearAllOfflineSurahs,
     clearFullTextOffline,
+    describeFullTextPackage,
+    isFullTextPackageComplete,
     downloadFullQuranAudio,
     downloadFullQuranTextAndTafsir,
     downloadSurahForOffline,
     getOfflineSummary,
     loadFullTextOfflineMeta,
     loadOfflineManifest,
+    reconcileOfflineState,
     removeOfflineSurah
 } from './offlineManager.js';
+import { NOTES_LOAD_FAILED_EVENT, NOTE_SAVE_FAILED_EVENT } from './notesStore.js';
 import {
     loadKeepScreenAwake,
     setKeepScreenAwakeEnabled
@@ -117,6 +121,7 @@ export const QuranPrefsProvider = ({ children }) => {
     const [shareCardAyah, setShareCardAyah] = useState(null);
     const [toastMessage, setToastMessage] = useState('');
     const [toastAction, setToastAction] = useState(null);
+    const [toastTone, setToastTone] = useState('ok');
     const [todayKey, setTodayKey] = useState(getTodayDateKey);
     const toastTimerRef = useRef(null);
     const bulkAbortRef = useRef(null);
@@ -147,6 +152,7 @@ export const QuranPrefsProvider = ({ children }) => {
     const showToast = useCallback((message, options = null) => {
         if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
         setToastMessage(message);
+        setToastTone(options?.tone === 'warn' ? 'warn' : 'ok');
         if (options && typeof options.onAction === 'function' && options.actionLabel) {
             setToastAction({ label: options.actionLabel, onAction: options.onAction });
         } else {
@@ -188,12 +194,64 @@ export const QuranPrefsProvider = ({ children }) => {
     }, []);
 
     useEffect(() => {
-        const handleStorageFull = () => showToast('Cihaz hafızası dolu, yapılan değişiklikler kaydedilemedi!');
+        const handleStorageFull = () => showToast('Cihaz hafızası dolu, yapılan değişiklikler kaydedilemedi!', { tone: 'warn' });
         window.addEventListener('quran_storage_full', handleStorageFull);
         return () => window.removeEventListener('quran_storage_full', handleStorageFull);
     }, [showToast]);
 
-    // Lazy-load optional Arabic Google Font stylesheet ONLY when user picks Scheherazade or Noto Naskh
+    // A note that could not be written must be visible to the user, not only in the console
+    useEffect(() => {
+        const onSaveFailed = () => showToast('Not cihaza kaydedilemedi! Sayfayı kapatmayın, depolama alanı açın.', { tone: 'warn', duration: 9000 });
+        const onLoadFailed = () => showToast('Notlar şu an okunamadı. Sayfayı yenileyip tekrar deneyin.', { tone: 'warn', duration: 9000 });
+        window.addEventListener(NOTE_SAVE_FAILED_EVENT, onSaveFailed);
+        window.addEventListener(NOTES_LOAD_FAILED_EVENT, onLoadFailed);
+        return () => {
+            window.removeEventListener(NOTE_SAVE_FAILED_EVENT, onSaveFailed);
+            window.removeEventListener(NOTES_LOAD_FAILED_EVENT, onLoadFailed);
+        };
+    }, [showToast]);
+
+    // Another tab changed hatim, stats or downloads: take over its value, so this tab never writes an old copy back
+    useEffect(() => {
+        const keepIfEqual = (prev, next) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next);
+        const pull = (key) => {
+            if (key === 'quran_hatim_v1') setHatimSurahs(prev => keepIfEqual(prev, loadInitialHatim()));
+            else if (key === 'quran_reading_stats_v1') setReadingStats(prev => keepIfEqual(prev, loadReadingStats()));
+            else if (key === 'quran_offline_surahs_v1') setOfflineManifest(prev => keepIfEqual(prev, loadOfflineManifest()));
+            else if (key === 'quran_offline_fulltext_v1') setFullTextOffline(prev => keepIfEqual(prev, loadFullTextOfflineMeta()));
+        };
+        const pullAll = () => ['quran_hatim_v1', 'quran_reading_stats_v1', 'quran_offline_surahs_v1', 'quran_offline_fulltext_v1'].forEach(pull);
+        const onStorage = (e) => { if (e.key) pull(e.key); };
+        // Phones freeze background tabs, which then miss storage events: catch up when the tab is shown again
+        const onVisible = () => { if (document.visibilityState === 'visible') pullAll(); };
+        window.addEventListener('storage', onStorage);
+        document.addEventListener('visibilitychange', onVisible);
+        return () => {
+            window.removeEventListener('storage', onStorage);
+            document.removeEventListener('visibilitychange', onVisible);
+        };
+    }, []);
+
+    // Check shortly after start that everything listed as "çevrimdışı hazır" is really still on the device
+    useEffect(() => {
+        const timer = setTimeout(async () => {
+            if (bulkAbortRef.current || downloadingSurahInFlightRef.current) return;
+            try {
+                const { manifest, fullText, lostSurahs, fullTextLost } = await reconcileOfflineState();
+                if (lostSurahs.length === 0 && !fullTextLost) return;
+                setOfflineManifest({ ...manifest });
+                setFullTextOffline(fullText);
+                showToast(fullTextLost
+                    ? 'Tarayıcı çevrimdışı metin paketini silmiş. Çevrimdışı sekmesinden yeniden indirebilirsiniz.'
+                    : `Tarayıcı ${lostSurahs.length} surenin çevrimdışı sesini silmiş. Gerekirse yeniden indirin.`, { duration: 7000 });
+            } catch (err) {
+                console.warn('[Offline] check failed:', err);
+            }
+        }, 2500);
+        return () => clearTimeout(timer);
+    }, [showToast]);
+
+    // Lazy-load the optional Arabic font ONLY when user picks Scheherazade or Noto Naskh
     useEffect(() => {
         const fontMeta = getArabicFontMeta(viewPrefs?.arabicFont);
         if (!fontMeta?.cssUrl) return;
@@ -297,6 +355,8 @@ export const QuranPrefsProvider = ({ children }) => {
         if (downloadingSurahInFlightRef.current || bulkAbortRef.current) return;
         downloadingSurahInFlightRef.current = true;
         setDownloadingSurah({ surahNumber: sNum, progress: 5 });
+        const previous = loadOfflineManifest()[sNum];
+        const replaced = previous && Number(previous.reciterId) !== Number(reciter.id) ? previous : null;
         try {
             const { manifest } = await downloadSurahForOffline({
                 surahNumber: sNum,
@@ -304,11 +364,15 @@ export const QuranPrefsProvider = ({ children }) => {
                 onProgress: (progress) => setDownloadingSurah({ surahNumber: sNum, progress })
             });
             setOfflineManifest({ ...manifest });
-            showToast(`${getSurahNameTR(sNum)} çevrimdışı için indirildi ✓`);
+            showToast(replaced
+                ? `${getSurahNameTR(sNum)} indirildi ✓ (${replaced.reciterName} kaydının yerine geçti)`
+                : `${getSurahNameTR(sNum)} çevrimdışı için indirildi ✓`);
         } catch (err) {
             if (err?.name !== 'AbortError') {
                 console.error('[Offline] download failed:', err);
-                showToast(`${getSurahNameTR(sNum)} indirilemedi. Bağlantınızı kontrol edin.`);
+                showToast(err?.name === 'StorageWriteError'
+                    ? `${getSurahNameTR(sNum)} indirilemedi: ${err.message}`
+                    : `${getSurahNameTR(sNum)} indirilemedi. Bağlantınızı kontrol edin.`, { tone: 'warn', duration: 5000 });
             }
         } finally {
             downloadingSurahInFlightRef.current = false;
@@ -334,26 +398,33 @@ export const QuranPrefsProvider = ({ children }) => {
                 includeAltScripts,
                 includeWbw,
                 signal: controller.signal,
-                onProgress: (p) => setBulkDownload({ kind: 'full_text', ...p })
+                onProgress: (p) => { if (bulkAbortRef.current === controller) setBulkDownload({ kind: 'full_text', ...p }); }
             });
             setFullTextOffline(meta);
-            showToast('Tüm Kur’an (114 sure metin, 6 meal ve tefsir) çevrimdışı hazır ✓');
+            showToast(describeFullTextPackage(meta), { tone: isFullTextPackageComplete(meta) ? 'ok' : 'warn', duration: 6000 });
         } catch (err) {
             if (err?.name !== 'AbortError') {
                 console.error('[Offline FullText] failed:', err);
-                showToast('Tam Kur’an paketi indirilemedi. Bağlantınızı kontrol edin.');
+                showToast(err?.name === 'StorageWriteError'
+                    ? `Paket kaydedilemedi: ${err.message}`
+                    : 'Tam Kur’an paketi indirilemedi. Bağlantınızı kontrol edin.', { tone: 'warn', duration: 6000 });
             }
         } finally {
-            bulkAbortRef.current = null;
-            setBulkDownload(null);
+            // A newer download may already have started after "Durdur": leave its state alone
+            if (bulkAbortRef.current === controller || bulkAbortRef.current === null) {
+                bulkAbortRef.current = null;
+                setBulkDownload(null);
+            }
         }
     }, [showToast]);
 
     const clearFullTextOfflineData = useCallback(async () => {
         if (bulkAbortRef.current) return;
-        await clearFullTextOffline();
+        const { keptSurahs } = await clearFullTextOffline();
         setFullTextOffline(null);
-        showToast('Çevrimdışı metin, meal ve tefsir önbelleği silindi.');
+        showToast(keptSurahs.length > 0
+            ? `Metin ve tefsir paketi silindi. Sesini indirdiğiniz ${keptSurahs.length} surenin metni korundu.`
+            : 'Çevrimdışı metin, meal ve tefsir önbelleği silindi.');
     }, [showToast]);
 
     const downloadFullQuranAudioPack = useCallback(async (reciter, surahNumbers) => {
@@ -366,20 +437,26 @@ export const QuranPrefsProvider = ({ children }) => {
                 reciter,
                 surahNumbers,
                 signal: controller.signal,
-                onProgress: (p) => setBulkDownload({ kind: 'full_audio', ...p }),
+                onProgress: (p) => { if (bulkAbortRef.current === controller) setBulkDownload({ kind: 'full_audio', ...p }); },
                 onSurahComplete: (manifest) => setOfflineManifest({ ...manifest })
             });
             setOfflineManifest({ ...res.manifest });
-            showToast(`${res.completed} sure ses paketi çevrimdışı hazır ✓`);
+            showToast(res.failed.length === 0
+                ? `${res.completed} sure ses paketi çevrimdışı hazır ✓`
+                : `${res.completed} sure hazır, ${res.failed.length} sure indirilemedi. Tekrar başlatınca yalnızca eksikler iner.`, { tone: res.failed.length === 0 ? 'ok' : 'warn', duration: 6000 });
         } catch (err) {
             if (err?.name !== 'AbortError') {
                 console.error('[Offline FullAudio] failed:', err);
-                showToast('Ses indirme yarıda kaldı — tekrar başlatınca kaldığı yerden devam eder.');
+                showToast(err?.name === 'StorageWriteError'
+                    ? `İndirme durdu: ${err.message} İnen sureler korundu.`
+                    : 'Ses indirme yarıda kaldı — tekrar başlatınca kaldığı yerden devam eder.', { tone: 'warn', duration: 6000 });
             }
             setOfflineManifest({ ...loadOfflineManifest() });
         } finally {
-            bulkAbortRef.current = null;
-            setBulkDownload(null);
+            if (bulkAbortRef.current === controller || bulkAbortRef.current === null) {
+                bulkAbortRef.current = null;
+                setBulkDownload(null);
+            }
         }
     }, [showToast]);
 
@@ -423,8 +500,8 @@ export const QuranPrefsProvider = ({ children }) => {
     );
 
     const toastValue = useMemo(
-        () => ({ toastMessage, toastAction, dismissToast }),
-        [toastMessage, toastAction, dismissToast]
+        () => ({ toastMessage, toastAction, toastTone, dismissToast }),
+        [toastMessage, toastAction, toastTone, dismissToast]
     );
 
     const value = useMemo(() => ({

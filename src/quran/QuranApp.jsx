@@ -1,6 +1,7 @@
-import React, { Suspense, lazy, useState, useEffect, useRef, useCallback } from 'react';
+import React, { Suspense, useState, useEffect, useRef, useCallback } from 'react';
 import ReactDOM from 'react-dom/client';
 import { QuranProvider, useQuranPrefs, useQuranToast, useQuranData, useQuranAudio } from './QuranContext.jsx';
+import { FOCUS_SEARCH_EVENT } from '../lib/quranRouter.js';
 import { UI_SCALES, safeStorage } from './constants.js';
 import { isMobileViewport, registerMobileHeaderHandler } from './scrollUtils.js';
 import { useModalBackHandler } from './useModalBackHandler.js';
@@ -8,11 +9,12 @@ import ErrorBoundary, { ChunkErrorBoundary } from './components/ErrorBoundary.js
 import SurahSidebar from './components/SurahSidebar.jsx';
 import MainContent from './components/MainContent.jsx';
 import PlayerBar from './components/PlayerBar.jsx';
+import { lazyWithRetry } from './lazyWithRetry.jsx';
 
 // Lazy-loaded modals (zero bytes parsed until opened!)
-const ViewSettingsModal = lazy(() => import('./components/ViewSettingsModal.jsx'));
-const ShareCardModal = lazy(() => import('./components/ShareCardModal.jsx'));
-const HelpModal = lazy(() => import('./components/HelpModal.jsx'));
+const ViewSettingsModal = lazyWithRetry(() => import('./components/ViewSettingsModal.jsx'));
+const ShareCardModal = lazyWithRetry(() => import('./components/ShareCardModal.jsx'));
+const HelpModal = lazyWithRetry(() => import('./components/HelpModal.jsx'));
 
 const ModalLoadingFallback = () => (
     <div className="fixed inset-0 z-[210] bg-black/35 flex items-center justify-center" aria-hidden="true">
@@ -61,20 +63,20 @@ const BulkSelectionBar = ({ onOpenModal }) => {
 
 // Isolated Toast Overlay so showing/dismissing toasts NEVER re-renders AppContainer or AyahCards!
 const ToastOverlay = ({ mobileHeaderHidden }) => {
-    const { toastMessage, toastAction, dismissToast } = useQuranToast();
+    const { toastMessage, toastAction, toastTone, dismissToast } = useQuranToast();
     if (!toastMessage) return null;
     return (
         <div
             role="status"
             aria-live="polite"
-            className={`pointer-events-none absolute left-1/2 -translate-x-1/2 z-[150] bg-gray-900/95 dark:bg-emerald-900/95 text-white px-4 py-2 rounded-full shadow-lg text-xs sm:text-sm flex items-center gap-2.5 animate-bounce-in border border-gray-700 dark:border-emerald-700 backdrop-blur-sm max-w-[92%] transition-[top] duration-200 ${
+            className={`pointer-events-none absolute left-1/2 -translate-x-1/2 z-[150] bg-gray-900/95 dark:bg-emerald-900/95 text-white px-4 py-2 rounded-2xl shadow-lg text-xs sm:text-sm flex items-center gap-2.5 w-max animate-bounce-in border border-gray-700 dark:border-emerald-700 backdrop-blur-sm max-w-[92%] transition-[top] duration-200 ${
                 mobileHeaderHidden
                     ? 'top-[calc(env(safe-area-inset-top)+0.75rem)] md:top-3'
                     : 'top-[calc(var(--quran-header-h,148px)+0.75rem)] md:top-3'
             }`}
         >
-            <i className="fa-solid fa-circle-check text-emerald-400 shrink-0"></i>
-            <span className="truncate">{toastMessage}</span>
+            <i className={`fa-solid ${toastTone === 'warn' ? 'fa-triangle-exclamation text-amber-400' : 'fa-circle-check text-emerald-400'} shrink-0`}></i>
+            <span className="min-w-0 break-words">{toastMessage}</span>
             {toastAction && (
                 <button
                     type="button"
@@ -108,7 +110,7 @@ const AppContainer = () => {
     const {
         searchQuery, handleSearch, exitSearch,
         recentSearches, removeRecentSearch, clearRecentSearches,
-        setViewMode, viewMode, activePlaylist, setActivePlaylist,
+        viewMode, activePlaylist, openPlaylist, closePlaylist,
         selectedAyahs, setSelectedAyahs, playlists, setPlaylists,
         navigate, searching
     } = useQuranData();
@@ -119,6 +121,16 @@ const AppContainer = () => {
     const searchTimerRef = useRef(null);
     const blurTimerRef = useRef(null);
     const bulkDialogRef = useRef(null);
+    const searchInputRef = useRef(null);
+
+    // The "Ara" shortcut of the app icon (#quran/ara)
+    const [startWithSearch] = useState(() => !!window.__pendingQuranRoute?.focusSearch);
+    useEffect(() => {
+        const focusSearch = () => searchInputRef.current?.focus();
+        if (startWithSearch) focusSearch();
+        window.addEventListener(FOCUS_SEARCH_EVENT, focusSearch);
+        return () => window.removeEventListener(FOCUS_SEARCH_EVENT, focusSearch);
+    }, [startWithSearch]);
 
     const [playlistModal, setPlaylistModal] = useState(false);
     const [newListName, setNewListName] = useState('');
@@ -309,7 +321,7 @@ const AppContainer = () => {
     }, [uiScale]);
 
     const goBack = () => {
-        if (viewMode === 'playlist_view') { setActivePlaylist(null); setViewMode('playlists_list'); return; }
+        if (viewMode === 'playlist_view') { closePlaylist(); return; }
         if (viewMode === 'playlists_list' || viewMode === 'my_notes') { navigate('reader'); return; }
         if (viewMode === 'search') {
             lastSubmittedInputRef.current = '';
@@ -377,7 +389,7 @@ const AppContainer = () => {
 
     return (
         <div className="flex flex-col h-full font-sans relative">
-            <ChunkErrorBoundary onDismiss={() => { setShowHelp(false); setShowViewSettings(false); closeShareCard(); }}>
+            <ChunkErrorBoundary overlay onDismiss={() => { setShowHelp(false); setShowViewSettings(false); closeShareCard(); }}>
                 <Suspense fallback={<ModalLoadingFallback />}>
                     {showHelp && <HelpModal isOpen={showHelp} onClose={() => setShowHelp(false)} />}
                     {showViewSettings && <ViewSettingsModal isOpen={showViewSettings} onClose={() => setShowViewSettings(false)} />}
@@ -522,6 +534,7 @@ const AppContainer = () => {
                                         }, 400);
                                     }
                                 }}
+                                ref={searchInputRef}
                                 aria-label="Ayet, sure, cüz veya sayfa ara"
                                 className="w-full p-2 pl-9 pr-10 rounded-lg text-sm text-gray-800 bg-white dark:bg-black dark:text-white border-0 focus:ring-2 focus:ring-emerald-400 shadow-sm dark:border dark:border-neutral-700"
                             />
@@ -645,10 +658,9 @@ const AppContainer = () => {
                                 if (viewMode === 'playlists_list') {
                                     document.getElementById('main-scroll')?.scrollTo({ top: 0, behavior: 'smooth' });
                                 } else if (viewMode === 'playlist_view') {
-                                    setActivePlaylist(null);
-                                    navigate('playlists_list');
+                                    closePlaylist();
                                 } else if (activePlaylist) {
-                                    navigate('playlist_view');
+                                    openPlaylist(activePlaylist);
                                 } else {
                                     navigate('playlists_list');
                                 }

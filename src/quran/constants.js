@@ -13,7 +13,9 @@ export {
     getGlobalAyahID
 } from '../lib/surahParser.js';
 
-import { SURAH_NAMES_TR, SURAH_ALIASES, REVELATION_ORDER_MAP, getSurahNameTR } from '../lib/surahParser.js';
+export { BULK_TIMEOUT_MS, fetchJsonWithRetry, fetchWithRetry, withTimeout } from '../lib/net.js';
+
+import { AYAH_COUNTS, SURAH_NAMES_AR, SURAH_NAMES_TR, SURAH_ALIASES, REVELATION_ORDER_MAP, getSurahNameTR } from '../lib/surahParser.js';
 
 export const API_BASE = "https://api.alquran.cloud/v1";
 export const AUDIO_CACHE_NAME = 'quran-audio-v2';
@@ -80,14 +82,14 @@ export const ARABIC_FONTS = [
         label: 'Scheherazade',
         desc: 'Geniş harekeli',
         fontFamily: "'Scheherazade New', 'Amiri', serif",
-        cssUrl: 'https://fonts.googleapis.com/css2?family=Scheherazade+New:wght@400;700&display=swap'
+        cssUrl: './fonts/scheherazade.css'
     },
     {
         id: 'naskh',
         label: 'Noto Naskh',
         desc: 'Modern okunaklı',
         fontFamily: "'Noto Naskh Arabic', 'Amiri', serif",
-        cssUrl: 'https://fonts.googleapis.com/css2?family=Noto+Naskh+Arabic:wght@400;700&display=swap'
+        cssUrl: './fonts/naskh.css'
     }
 ];
 
@@ -156,11 +158,13 @@ const pad3 = (n) => String(parseInt(n, 10)).padStart(3, '0');
 
 // Verified live against api.quran.com/api/v4/chapter_recitations/{id}/{surah}?segments=true
 // + HTTP 200, ACAO: *, Accept-Ranges: bytes on BOTH full-surah & per-ayah URLs.
+// totalMB: real size of the 114 recordings together (added up from the server's answers, December 2026)
 export const RECITERS = [
     {
         id: 7,
         name: 'Mişari Raşid el-Afasi',
         shortName: 'Afasi',
+        totalMB: 1603,
         style: 'Murattal',
         getSurahUrl: (s) => `https://download.quranicaudio.com/qdc/mishari_al_afasy/murattal/${parseInt(s, 10)}.mp3`,
         getAyahUrl: (s, a) => `https://verses.quran.com/Alafasy/mp3/${pad3(s)}${pad3(a)}.mp3`
@@ -169,6 +173,7 @@ export const RECITERS = [
         id: 6,
         name: 'Mahmud Halil el-Husari',
         shortName: 'Husari',
+        totalMB: 1169,
         style: 'Tecvid / Murattal',
         getSurahUrl: (s) => `https://download.quranicaudio.com/qdc/khalil_al_husary/murattal/${parseInt(s, 10)}.mp3`,
         getAyahUrl: (s, a) => `https://mirrors.quranicaudio.com/everyayah/Husary_64kbps/${pad3(s)}${pad3(a)}.mp3`
@@ -177,6 +182,7 @@ export const RECITERS = [
         id: 2,
         name: 'Abdülbasit Abdüssamed',
         shortName: 'Abdülbasit',
+        totalMB: 2464,
         style: 'Murattal',
         getSurahUrl: (s) => `https://download.quranicaudio.com/qdc/abdul_baset/murattal/${parseInt(s, 10)}.mp3`,
         getAyahUrl: (s, a) => `https://verses.quran.com/AbdulBaset/Murattal/mp3/${pad3(s)}${pad3(a)}.mp3`
@@ -185,6 +191,7 @@ export const RECITERS = [
         id: 9,
         name: 'Muhammed Sıddık el-Minşavi',
         shortName: 'Minşavi',
+        totalMB: 1589,
         style: 'Murattal',
         getSurahUrl: (s) => `https://download.quranicaudio.com/qdc/siddiq_minshawi/murattal/${parseInt(s, 10)}.mp3`,
         getAyahUrl: (s, a) => `https://verses.quran.com/Minshawi/Murattal/mp3/${pad3(s)}${pad3(a)}.mp3`
@@ -193,6 +200,7 @@ export const RECITERS = [
         id: 3,
         name: 'Abdurrahman es-Sudeys',
         shortName: 'Sudeys',
+        totalMB: 1620,
         style: 'Harem-i Şerif',
         getSurahUrl: (s) => `https://download.quranicaudio.com/qdc/abdurrahmaan_as_sudais/murattal/${parseInt(s, 10)}.mp3`,
         getAyahUrl: (s, a) => `https://verses.quran.com/Sudais/mp3/${pad3(s)}${pad3(a)}.mp3`
@@ -201,6 +209,7 @@ export const RECITERS = [
         id: 4,
         name: 'Ebu Bekir eş-Şatri',
         shortName: 'Şatri',
+        totalMB: 1355,
         style: 'Murattal',
         getSurahUrl: (s) => `https://download.quranicaudio.com/qdc/abu_bakr_shatri/murattal/${parseInt(s, 10)}.mp3`,
         getAyahUrl: (s, a) => `https://verses.quran.com/Shatri/mp3/${pad3(s)}${pad3(a)}.mp3`
@@ -551,48 +560,6 @@ export const formatTime = (time) => {
     return `${minutes}:${seconds < 10 ? '0' : ''}${seconds}`;
 };
 
-const sleepAbortable = (ms, signal) => new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-        const err = new Error('Aborted');
-        err.name = 'AbortError';
-        reject(err);
-        return;
-    }
-    const onAbort = () => {
-        clearTimeout(timer);
-        const err = new Error('Aborted');
-        err.name = 'AbortError';
-        reject(err);
-    };
-    const timer = setTimeout(() => {
-        signal?.removeEventListener('abort', onAbort);
-        resolve();
-    }, ms);
-    signal?.addEventListener('abort', onAbort, { once: true });
-});
-
-export const fetchWithRetry = async (url, options = {}, retries = 3, delayMs = 500) => {
-    const signal = options?.signal;
-    for (let attempt = 0; attempt < retries; attempt++) {
-        try {
-            const res = await fetch(url, options);
-            if (!res.ok) {
-                const err = new Error(`HTTP ${res.status}`);
-                err.status = res.status;
-                // Do not waste retries on permanent 4xx errors (except 408 Request Timeout & 429 Too Many Requests)
-                if (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429) {
-                    err.nonRetryable = true;
-                }
-                throw err;
-            }
-            return res;
-        } catch (err) {
-            if (err?.name === 'AbortError' || err?.nonRetryable || attempt === retries - 1) throw err;
-            await sleepAbortable(delayMs * Math.pow(2, attempt), signal);
-        }
-    }
-};
-
 export const getBoundedMapEntry = (map, key) => {
     if (!(map instanceof Map) || !map.has(key)) return undefined;
     const value = map.get(key);
@@ -612,20 +579,91 @@ export const setBoundedMapEntry = (map, key, value, maxSize = 50) => {
     }
 };
 
-export const combineAyahEditions = (metaAyahs, editionsData, surahNumber) =>
-    metaAyahs.map((ayah, index) => ({
-        ...ayah,
-        // Always prefer EDITIONS.arabic (quran-simple) from editionsData[0] so direct loads,
-        // prefetches, and offline packs render the exact same canonical script.
-        text:            editionsData?.[0]?.ayahs?.[index]?.text || ayah.text || "",
-        surahName:       getSurahNameTR(surahNumber),
-        surahNumber,
-        transliteration: editionsData?.[1]?.ayahs?.[index]?.text  || "",
-        diyanet:         editionsData?.[2]?.ayahs?.[index]?.text  || "",
-        yazir:           editionsData?.[3]?.ayahs?.[index]?.text  || "",
-        ates:            editionsData?.[4]?.ayahs?.[index]?.text  || "",
-        ozturk:          editionsData?.[5]?.ayahs?.[index]?.text  || "",
-        yildirim:        editionsData?.[6]?.ayahs?.[index]?.text  || "",
-        yuksel:          editionsData?.[7]?.ayahs?.[index]?.text  || "",
-        audio:           editionsData?.[8]?.ayahs?.[index]?.audio || ""
-    }));
+// The order in which editions are requested from (and expected back from) AlQuran Cloud.
+const EDITION_ORDER = [
+    { field: 'text',            id: EDITIONS.arabic },
+    { field: 'transliteration', id: EDITIONS.transliteration },
+    { field: 'diyanet',         id: EDITIONS.tr_diyanet },
+    { field: 'yazir',           id: EDITIONS.tr_yazir },
+    { field: 'ates',            id: EDITIONS.tr_ates },
+    { field: 'ozturk',          id: EDITIONS.tr_ozturk },
+    { field: 'yildirim',        id: EDITIONS.tr_yildirim },
+    { field: 'yuksel',          id: EDITIONS.tr_yuksel },
+    { field: 'audio',           id: EDITIONS.audio }
+];
+export const TEXT_FIELDS = EDITION_ORDER.filter(e => e.field !== 'audio').map(e => e.field);
+
+export const EDITIONS_PARAM = EDITION_ORDER.map(e => e.id).join(',');
+
+/**
+ * Puts the returned editions in our own order. When the API names each edition, we match by that name,
+ * so a missing or re-ordered edition can never show one author's translation under another's name.
+ */
+export const orderEditions = (editionsData) => {
+    if (!Array.isArray(editionsData)) return [];
+    const named = editionsData.length > 0 && editionsData.every(e => typeof e?.edition?.identifier === 'string');
+    if (!named) return EDITION_ORDER.map((_, idx) => editionsData[idx]);
+    const byId = new Map(editionsData.map(e => [e.edition.identifier, e]));
+    return EDITION_ORDER.map(e => byId.get(e.id));
+};
+
+export const combineAyahEditions = (metaAyahs, editionsData, surahNumber) => {
+    const ordered = orderEditions(editionsData);
+    return (Array.isArray(metaAyahs) ? metaAyahs : []).map((ayah, index) => {
+        const combined = { ...ayah, surahName: getSurahNameTR(surahNumber), surahNumber };
+        EDITION_ORDER.forEach(({ field }, i) => {
+            combined[field] = ordered[i]?.ayahs?.[index]?.[field === 'audio' ? 'audio' : 'text'] || '';
+        });
+        // Always prefer EDITIONS.arabic (quran-simple) so direct loads, prefetches, and offline packs
+        // render the exact same canonical script.
+        if (!combined.text) combined.text = ayah?.text || '';
+        return combined;
+    });
+};
+
+/** Builds one verse object from the `/ayah/{s}:{a}/editions/...` answer; null when it is unusable. */
+export const buildAyahFromEditions = (editionsData, surahNumber) => {
+    const ordered = orderEditions(editionsData);
+    const base = ordered[0];
+    const number = Number(base?.number);
+    const numberInSurah = Number(base?.numberInSurah);
+    const sNum = Number(surahNumber || base?.surah?.number);
+    if (!(number >= 1) || !(numberInSurah >= 1) || !(sNum >= 1 && sNum <= 114) || !base?.text) return null;
+    const ayah = { number, numberInSurah, surahName: getSurahNameTR(sNum), surahNumber: sNum };
+    EDITION_ORDER.forEach(({ field }, i) => {
+        ayah[field] = ordered[i]?.[field === 'audio' ? 'audio' : 'text'] || '';
+    });
+    return ayah;
+};
+
+/** True only when every verse of the surah is there with its Arabic text, in order. */
+export const isCompleteSurah = (ayahList, surahNumber) => {
+    const expected = AYAH_COUNTS[Number(surahNumber) - 1];
+    return !!expected
+        && Array.isArray(ayahList)
+        && ayahList.length === expected
+        && ayahList.every((a, idx) => Number(a?.numberInSurah) === idx + 1 && typeof a.text === 'string' && a.text.trim().length > 0);
+};
+
+/** True when, on top of the Arabic, every translation is filled in. Only such surahs are stored permanently. */
+export const isCacheableSurah = (ayahList, surahNumber) => isCompleteSurah(ayahList, surahNumber)
+    && ayahList.every(a => TEXT_FIELDS.every(field => typeof a[field] === 'string' && a[field].trim().length > 0));
+
+/** Validator for the bulk `/quran/{edition}` answer: 114 surahs, each with all of its verses. */
+export const isCompleteBulkEdition = (surahList) => Array.isArray(surahList)
+    && surahList.length === 114
+    && surahList.every((s, idx) => Number(s?.number) === idx + 1 && Array.isArray(s.ayahs) && s.ayahs.length === AYAH_COUNTS[idx]);
+
+// Same Meccan / Medinan classification as AlQuran Cloud
+const MEDINAN_SURAHS = new Set([
+    2, 3, 4, 5, 8, 9, 13, 22, 24, 33, 47, 48, 49, 55, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 76, 98, 99, 110
+]);
+
+/** Built-in list of the 114 surahs, so opening the app never depends on a server. */
+export const buildSurahCatalog = () => SURAH_NAMES_TR.map((trName, idx) => ({
+    number: idx + 1,
+    name: SURAH_NAMES_AR[idx] || trName,
+    englishName: trName,
+    numberOfAyahs: AYAH_COUNTS[idx],
+    revelationType: MEDINAN_SURAHS.has(idx + 1) ? 'Medinan' : 'Meccan'
+}));

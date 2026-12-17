@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useQuranPrefs, useQuranDownload, useQuranData, useQuranAudio } from '../QuranContext.jsx';
 import { JUZ_DATA, REVELATION_ORDER_MAP, getSurahNameAR, getSurahNameTR } from '../constants.js';
-import { formatBytes, getStorageEstimate } from '../offlineManager.js';
+import { describeFullTextPackage, formatBytes, getStorageEstimate, isFullTextPackageComplete, listSurahsOfOtherReciters } from '../offlineManager.js';
 import { useModalBackHandler } from '../useModalBackHandler.js';
 
 const SidebarBody = ({ onNavigateDone }) => {
@@ -24,11 +24,21 @@ const SidebarBody = ({ onNavigateDone }) => {
     const [confirmResetHatim, setConfirmResetHatim] = useState(false);
     const [confirmClearAudio, setConfirmClearAudio] = useState(false);
     const [confirmClearFullText, setConfirmClearFullText] = useState(false);
+    const [confirmReplaceAudio, setConfirmReplaceAudio] = useState(false);
     const readSet = useMemo(() => new Set(hatimSurahs), [hatimSurahs]);
     const offlineEntries = useMemo(
         () => Object.values(offlineManifest || {}).sort((a, b) => a.surahNumber - b.surahNumber),
         [offlineManifest]
     );
+    // Recordings are kept per surah: downloading a pack in another voice replaces these
+    const otherReciterEntries = useMemo(
+        () => listSurahsOfOtherReciters(offlineManifest, activeReciter.id),
+        [offlineManifest, activeReciter.id]
+    );
+    const activeReciterCount = offlineEntries.length - otherReciterEntries.length;
+    const otherReciterNames = [...new Set(otherReciterEntries.map(e => e.reciterName).filter(Boolean))].join(', ');
+    const fullTextComplete = isFullTextPackageComplete(fullTextOffline);
+    useEffect(() => { setConfirmReplaceAudio(false); }, [activeReciter.id, tab]);
 
     useEffect(() => {
         if (tab !== 'offline') return;
@@ -232,7 +242,7 @@ const SidebarBody = ({ onNavigateDone }) => {
                             return (
                                 <li key={surah.number} className="flex items-stretch border-b border-slate-100 dark:border-neutral-800">
                                     <button
-                                        onClick={() => { fetchSurah(surah); onNavigateDone?.(); }}
+                                        onClick={() => { fetchSurah(surah, { resetJump: true }); onNavigateDone?.(); }}
                                         aria-label={`${getSurahNameTR(surah.number)} suresi${isCurrent ? ', aktif sure' : ''}`}
                                         aria-current={isCurrent ? 'true' : undefined}
                                         className={`flex-1 min-w-0 text-left p-2.5 pl-3 hover:bg-emerald-50 dark:hover:bg-neutral-900 flex items-center gap-2.5 ${
@@ -352,8 +362,10 @@ const SidebarBody = ({ onNavigateDone }) => {
                             </label>
                             {fullTextOffline ? (
                                 <div data-testid="fulltext-offline-ready" className="space-y-1.5 pt-0.5">
-                                    <div className="flex items-center justify-between gap-1 text-xs font-bold text-emerald-700 dark:text-emerald-400">
-                                        <span><i className="fa-solid fa-circle-check mr-1"></i>114 Sure Metin & Tefsir Hazır</span>
+                                    <div className={`flex items-center justify-between gap-1 text-xs font-bold ${fullTextComplete ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'}`}>
+                                        {fullTextComplete
+                                            ? <span><i className="fa-solid fa-circle-check mr-1"></i>114 Sure Metin & Tefsir Hazır</span>
+                                            : <span className="font-semibold leading-snug"><i className="fa-solid fa-triangle-exclamation mr-1"></i>{describeFullTextPackage(fullTextOffline)}</span>}
                                         <button
                                             type="button"
                                             disabled={!!bulkDownload || !!downloadingSurah}
@@ -437,19 +449,48 @@ const SidebarBody = ({ onNavigateDone }) => {
                             {showFullAudioConfirm && (
                                 <div className="space-y-1.5 pt-1 text-xs text-slate-500 dark:text-slate-400 leading-snug">
                                     <p>
-                                        <strong>{activeReciter.shortName}</strong> için 114 surenin tamamı yaklaşık <strong>600–850 MB</strong> yer kaplar.
+                                        <strong>{activeReciter.shortName}</strong> için 114 surenin tamamı yaklaşık <strong>{(activeReciter.totalMB / 1024).toLocaleString('tr-TR', { maximumFractionDigits: 1 })} GB</strong> yer kaplar.
                                         Wi-Fi önerilir; durdurulursa kaldığı yerden devam eder.
                                         {storageInfo?.formattedQuota ? ` (Kullanılan: ${storageInfo.formattedUsage} / Kota: ${storageInfo.formattedQuota})` : ''}
                                     </p>
-                                    <button
-                                        type="button"
-                                        data-testid="btn-download-full-audio"
-                                        disabled={!!bulkDownload || !!downloadingSurah}
-                                        onClick={() => downloadFullQuranAudioPack(activeReciter)}
-                                        className="w-full py-1.5 px-2.5 rounded-md bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold transition-colors disabled:opacity-50"
-                                    >
-                                        114 Sure Ses Paketini Başlat ({offlineSummary.count}/114)
-                                    </button>
+                                    {otherReciterEntries.length > 0 && (
+                                        <p data-testid="replace-audio-warning" className="text-amber-700 dark:text-amber-400 font-semibold">
+                                            Dikkat: {otherReciterNames || 'Başka kâri'} sesiyle indirdiğiniz {otherReciterEntries.length} surenin kaydı, {activeReciter.shortName} kaydıyla değiştirilir.
+                                        </p>
+                                    )}
+                                    {confirmReplaceAudio ? (
+                                        <div className="flex items-center gap-1.5">
+                                            <button
+                                                type="button"
+                                                data-testid="btn-confirm-replace-audio"
+                                                disabled={!!bulkDownload || !!downloadingSurah}
+                                                onClick={() => { setConfirmReplaceAudio(false); downloadFullQuranAudioPack(activeReciter); }}
+                                                className="flex-1 py-1.5 rounded-md bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold transition-colors disabled:opacity-40"
+                                            >
+                                                Evet, değiştir ve indir
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => setConfirmReplaceAudio(false)}
+                                                className="px-2.5 py-1.5 rounded-md bg-slate-200 dark:bg-neutral-800 text-slate-700 dark:text-slate-300 text-xs font-semibold"
+                                            >
+                                                Vazgeç
+                                            </button>
+                                        </div>
+                                    ) : (
+                                        <button
+                                            type="button"
+                                            data-testid="btn-download-full-audio"
+                                            disabled={!!bulkDownload || !!downloadingSurah}
+                                            onClick={() => {
+                                                if (otherReciterEntries.length > 0) setConfirmReplaceAudio(true);
+                                                else downloadFullQuranAudioPack(activeReciter);
+                                            }}
+                                            className="w-full py-1.5 px-2.5 rounded-md bg-teal-700 hover:bg-teal-800 text-white text-xs font-bold transition-colors disabled:opacity-50"
+                                        >
+                                            114 Sure Ses Paketini Başlat ({activeReciterCount}/114)
+                                        </button>
+                                    )}
                                 </div>
                             )}
                         </div>
@@ -466,7 +507,7 @@ const SidebarBody = ({ onNavigateDone }) => {
                                             type="button"
                                             onClick={() => {
                                                 const s = surahs.find(x => x.number === entry.surahNumber);
-                                                if (s) { fetchSurah(s); onNavigateDone?.(); }
+                                                if (s) { fetchSurah(s, { resetJump: true }); onNavigateDone?.(); }
                                             }}
                                             className="flex-1 min-w-0 text-left hover:text-emerald-600 transition-colors"
                                         >

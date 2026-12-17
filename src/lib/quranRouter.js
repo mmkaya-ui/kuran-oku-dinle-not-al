@@ -2,16 +2,32 @@
  * Standalone Quran Router & Unified Overlay Registry
  * - Manages mobile hardware Back-button closure order via `window.__overlayRegistry`
  * - Parses deep-link hashes (#quran, #quran/notes, #quran/playlists, #quran/<surah>[/<ayah>])
+ *   and the ones behind the icon shortcuts (#quran/devam = last read verse, #quran/ara = search box)
  * - Syncs browser `popstate` and `hashchange` with `window.dispatchQuranNavigation`
  */
 
 let initialized = false;
+
+export const FOCUS_SEARCH_EVENT = 'quran_focus_search';
+
+/** The verse marked "Son Okunan"; the plain reader when there is none. */
+function lastReadRoute() {
+    try {
+        const saved = JSON.parse(localStorage.getItem('quran_bookmark') || 'null');
+        const surahNumber = Number(saved?.surahNumber);
+        const ayahNumber = Number(saved?.numberInSurah);
+        if (surahNumber >= 1 && surahNumber <= 114 && ayahNumber >= 1) return { view: 'reader', surahNumber, ayahNumber };
+    } catch {}
+    return { view: 'reader' };
+}
 
 export function parseQuranHash(hashStr = (typeof window !== 'undefined' ? window.location.hash : '')) {
     const hash = String(hashStr || '');
     if (!hash.startsWith('#quran')) return null;
 
     const path = hash.replace(/^#quran\/?/, '').replace(/\/+$/, '');
+    if (path === 'devam') return lastReadRoute();
+    if (path === 'ara') return { view: 'reader', focusSearch: true };
     if (path === 'notes') return { view: 'my_notes' };
     if (path === 'playlists') return { view: 'playlists_list' };
     if (!path) return { view: 'reader' };
@@ -140,7 +156,12 @@ export function initQuranRouter() {
                 const target = (state && state.quran)
                     ? { ...state, ...(route || {}), fromHistory: true }
                     : { quran: true, ...route, fromHistory: true };
+                // The address is the same for "all lists" and "one open list"; only the saved state knows which
+                if (state?.quran && state.view === 'playlist_view' && route?.view === 'playlists_list') {
+                    target.view = 'playlist_view';
+                }
                 window.dispatchQuranNavigation(target);
+                if (route?.focusSearch) window.dispatchEvent(new Event(FOCUS_SEARCH_EVENT));
             }
         } else {
             window.dispatchQuranNavigation?.({ quran: true, view: 'reader', fromHistory: true });
@@ -155,6 +176,7 @@ export function initQuranRouter() {
             ...(route || { view: 'reader' }),
             fromHistory: true
         });
+        if (route?.focusSearch) window.dispatchEvent(new Event(FOCUS_SEARCH_EVENT));
     });
 }
 

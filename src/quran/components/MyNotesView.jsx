@@ -1,7 +1,8 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { notes as dbNotes } from '../../lib/storage.js';
 import { useQuranPrefs, useQuranData } from '../QuranContext.jsx';
-import { deleteAyahNoteByKey, reloadNotesStore, useAllNotesMap } from '../notesStore.js';
+import { deleteNoteWithUndo } from '../noteActions.js';
+import { flushPendingNotes, reloadNotesStore, useAllNotesMap, useNotesLoaded } from '../notesStore.js';
 import {
     AYAH_COUNTS,
     getSurahAliasesForNumber,
@@ -24,6 +25,8 @@ const MyNotesView = ({ isActive = true }) => {
     const { showToast } = useQuranPrefs();
     const { surahs, fetchSurah, jumpTargetRef, fetchDetailsForMatches } = useQuranData();
     const notesMap = useAllNotesMap();
+    const notesLoaded = useNotesLoaded();
+    const [onlineTick, setOnlineTick] = useState(0);
     const [ayahDetails, setAyahDetails] = useState({});
     const ayahDetailsRef = useRef({});
     ayahDetailsRef.current = ayahDetails;
@@ -73,7 +76,15 @@ const MyNotesView = ({ isActive = true }) => {
         }
     }, [activeTag, allTags]);
 
-    useEffect(() => () => { mountedRef.current = false; }, []);
+    useEffect(() => {
+        mountedRef.current = true;
+        const onOnline = () => setOnlineTick(t => t + 1); // load the verse texts that could not be loaded offline
+        window.addEventListener('online', onOnline);
+        return () => {
+            mountedRef.current = false;
+            window.removeEventListener('online', onOnline);
+        };
+    }, []);
 
     useEffect(() => {
         if (!isActive) return;
@@ -136,12 +147,9 @@ const MyNotesView = ({ isActive = true }) => {
             }
         })();
         return () => { cancelled = true; };
-    }, [isActive, notes, fetchDetailsForMatches]);
+    }, [isActive, notes, onlineTick, fetchDetailsForMatches]);
 
-    const deleteNote = async (key) => {
-        await deleteAyahNoteByKey(key);
-        showToast('Not silindi.');
-    };
+    const deleteNote = (key) => { deleteNoteWithUndo(key, showToast); };
 
     const navigateToAyah = (note) => {
         const surah = surahs.find(s => s.number === note.surahNum);
@@ -154,6 +162,7 @@ const MyNotesView = ({ isActive = true }) => {
     const exportNotes = async () => {
         if (notes.length === 0) { showToast('Kaydedilmiş not yok.'); return; }
         try {
+            await flushPendingNotes(); // a note typed a moment ago belongs in the backup too
             const dbEntries = await dbNotes.getAll();
             const notesObj = {};
             if (Array.isArray(dbEntries)) {
@@ -176,7 +185,7 @@ const MyNotesView = ({ isActive = true }) => {
             showToast(`${notes.length} not yedeklendi.`);
         } catch (e) {
             console.error('Failed to export notes', e);
-            showToast('Yedekleme sırasında hata oluştu.');
+            showToast('Yedekleme sırasında hata oluştu.', { tone: 'warn' });
         }
     };
 
@@ -185,12 +194,13 @@ const MyNotesView = ({ isActive = true }) => {
         if (!file) return;
         const reader = new FileReader();
         reader.onload = async (ev) => {
+            let data = null;
+            try { data = JSON.parse(ev.target.result); } catch {}
+            if (!data || typeof data !== 'object' || Array.isArray(data)) {
+                showToast('Geçersiz dosya formatı.', { tone: 'warn' });
+                return;
+            }
             try {
-                const data = JSON.parse(ev.target.result);
-                if (!data || typeof data !== 'object' || Array.isArray(data)) {
-                    showToast('Geçersiz dosya formatı.');
-                    return;
-                }
                 let count = 0;
                 const promises = [];
                 for (const [k, v] of Object.entries(data)) {
@@ -207,7 +217,7 @@ const MyNotesView = ({ isActive = true }) => {
                     count++;
                 }
                 if (count === 0) {
-                    showToast('Yüklenecek geçerli bir not bulunamadı.');
+                    showToast('Yüklenecek geçerli bir not bulunamadı.', { tone: 'warn' });
                     return;
                 }
                 await Promise.all(promises);
@@ -215,10 +225,11 @@ const MyNotesView = ({ isActive = true }) => {
                 showToast(`${count} not yüklendi.`);
             } catch (err) {
                 console.error('Import notes failed', err);
-                showToast('Geçersiz dosya formatı.');
+                await reloadNotesStore().catch(() => {}); // show what did get stored
+                showToast('Notların bir kısmı kaydedilemedi. Cihazda yer açıp aynı dosyayı yeniden yükleyin.', { tone: 'warn', duration: 7000 });
             }
         };
-        reader.onerror = () => showToast('Dosya okunamadı.');
+        reader.onerror = () => showToast('Dosya okunamadı.', { tone: 'warn' });
         reader.readAsText(file);
         e.target.value = '';
     };
@@ -273,7 +284,7 @@ const MyNotesView = ({ isActive = true }) => {
                     <h2 className="text-2xl font-bold flex items-center gap-2 dark:text-slate-100">
                         <i className="fa-solid fa-comment text-emerald-600"></i> Notlarım
                     </h2>
-                    <p className="text-sm text-gray-500 dark:text-slate-400 mt-1">{notes.length} not kaydedildi</p>
+                    <p className="text-sm text-gray-500 dark:text-slate-400 mt-1">{notesLoaded ? `${notes.length} not kaydedildi` : 'Notlar yükleniyor...'}</p>
                 </div>
                 <div className="flex gap-2 items-center no-print flex-wrap">
                     <button
@@ -351,7 +362,7 @@ const MyNotesView = ({ isActive = true }) => {
                 )}
             </div>
 
-            {notes.length === 0 && (
+            {notesLoaded && notes.length === 0 && (
                 <div className="text-center py-16 bg-white dark:bg-black rounded-xl border border-gray-200 dark:border-neutral-800">
                     <i className="fa-solid fa-comment text-4xl text-gray-300 dark:text-gray-600 mb-4"></i>
                     <p className="text-gray-500 dark:text-slate-400">Henüz not oluşturmadınız.</p>

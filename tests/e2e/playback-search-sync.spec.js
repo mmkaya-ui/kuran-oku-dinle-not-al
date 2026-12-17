@@ -1,5 +1,6 @@
 import http from 'node:http';
 import { test, expect } from '@playwright/test';
+import { NO_OWN_TEXT, OWN_TEXT_FILES } from './helpers/mockApi.js';
 import { AYAH_COUNTS, SURAH_NAMES_TR, getGlobalAyahID } from '../../src/lib/surahParser.js';
 import { RECITERS } from '../../src/quran/constants.js';
 
@@ -176,17 +177,6 @@ function buildCompactBulkQuranPayload(edition) {
     return { code: 200, status: 'OK', data: { surahs } };
 }
 
-function buildMetaPayload() {
-    const pages = Array.from({ length: 604 }, (_, idx) => {
-        const p = idx + 1;
-        if (p === 250) return { surah: 13, ayah: 6 };
-        if (p === 293) return { surah: 18, ayah: 1 };
-        if (p === 604) return { surah: 114, ayah: 1 };
-        return { surah: 1, ayah: 1 };
-    });
-    return { code: 200, status: 'OK', data: { pages: { count: 604, references: pages } } };
-}
-
 /**
  * Generates realistic per-reciter Quran.com v4 chapter_recitations timestamps for Kehf (110 ayahs):
  * - Ayah i spans [i-1, i] seconds (110s total) for fast realistic testing.
@@ -276,7 +266,6 @@ async function setupStressMocks(page) {
         surahStreamRequests: []
     };
     const surahList = buildAllSurahsList();
-    const metaPayload = buildMetaPayload();
     const cors = { 'Access-Control-Allow-Origin': '*' };
 
     await page.route('https://docs.google.com/**', (r) => r.fulfill({
@@ -285,17 +274,11 @@ async function setupStressMocks(page) {
         contentType: 'text/csv; charset=utf-8',
         body: 'week,date,day,time,subject,speaker,link1,link2,,meet\n1. Hafta,10 Ocak,Cumartesi,21:00,"Test",Hoca,,,,'
     }));
-    await page.route('https://cdnjs.cloudflare.com/**', (r) => r.fulfill({ status: 200, headers: cors, contentType: 'text/css', body: '' }));
-    await page.route('https://fonts.gstatic.com/**', (r) => r.fulfill({ status: 200, headers: cors, contentType: 'font/woff2', body: Buffer.alloc(0) }));
-    await page.route('https://fonts.googleapis.com/**', (r) => r.fulfill({ status: 200, headers: cors, contentType: 'text/css', body: '' }));
 
+    await page.route(OWN_TEXT_FILES, (r) => r.fulfill(NO_OWN_TEXT));
     await page.route('https://api.alquran.cloud/v1/surah', (r) => r.fulfill({
         status: 200, headers: cors, contentType: 'application/json',
         body: JSON.stringify({ code: 200, status: 'OK', data: surahList })
-    }));
-    await page.route('https://api.alquran.cloud/v1/meta', (r) => r.fulfill({
-        status: 200, headers: cors, contentType: 'application/json',
-        body: JSON.stringify(metaPayload)
     }));
     await page.route('https://api.alquran.cloud/v1/surah/*/editions/*', (r) => {
         const m = r.request().url().match(/\/surah\/(\d+)\/editions/);
@@ -602,28 +585,24 @@ test.describe('Playback Recovery, 6-Reciter Word Sync, Turkish WBW & Search Stre
             const w2Start = reciter.id === 7 ? 1.28 : (1.0 + offsetSec + 0.35);
             const w3Start = reciter.id === 7 ? 1.64 : (1.0 + offsetSec + 0.68);
 
-            await page.evaluate(async ({ t, rId }) => {
-                const audio = document.querySelector('body > audio');
-                const expectedFrag = `reciter_${rId}_18.wav`;
-                for (let i = 0; i < 60 && (!audio.src.includes(expectedFrag) || audio.readyState < 1 || audio.seeking); i++) {
-                    await new Promise(r => setTimeout(r, 50));
-                }
-                audio.currentTime = t;
-                audio.dispatchEvent(new Event('timeupdate'));
-            }, { t: w1Start, rId: reciter.id });
-            await expect(kehf2Card.locator('[data-word-active="true"]')).toHaveAttribute('data-word-index', '1', { timeout: 3000 });
-
-            await page.evaluate((t) => {
-                const audio = document.querySelector('body > audio');
-                audio.currentTime = t;
-            }, w2Start);
-            await expect(kehf2Card.locator('[data-word-active="true"]')).toHaveAttribute('data-word-index', '2', { timeout: 3000 });
-
-            await page.evaluate((t) => {
-                const audio = document.querySelector('body > audio');
-                audio.currentTime = t;
-            }, w3Start);
-            await expect(kehf2Card.locator('[data-word-active="true"]')).toHaveAttribute('data-word-index', '3', { timeout: 3000 });
+            // The sound really plays meanwhile and a word lasts only ~0.3 s, so a busy machine may look too late: seek again then
+            const expectWordAt = async (t, wordIndex) => {
+                await expect(async () => {
+                    await page.evaluate(async ({ t: sec, rId }) => {
+                        const audio = document.querySelector('body > audio');
+                        const expectedFrag = `reciter_${rId}_18.wav`;
+                        for (let i = 0; i < 60 && (!audio.src.includes(expectedFrag) || audio.readyState < 1 || audio.seeking); i++) {
+                            await new Promise(r => setTimeout(r, 50));
+                        }
+                        audio.currentTime = sec;
+                        audio.dispatchEvent(new Event('timeupdate'));
+                    }, { t, rId: reciter.id });
+                    await expect(kehf2Card.locator('[data-word-active="true"]')).toHaveAttribute('data-word-index', wordIndex, { timeout: 500 });
+                }).toPass({ timeout: 8000 });
+            };
+            await expectWordAt(w1Start, '1');
+            await expectWordAt(w2Start, '2');
+            await expectWordAt(w3Start, '3');
         }
 
         // Verify Şatri (id=4, currently selected as last reciter in RECITERS!) micro-gap bridging on Kehf 17 (20ms gap: 16.280..16.300 -> check at 16.290!)

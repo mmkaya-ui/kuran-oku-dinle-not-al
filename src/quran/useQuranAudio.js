@@ -15,12 +15,9 @@ import { bigCache } from '../lib/storage.js';
 import { suspendWakeLockForSleep } from '../lib/wakeLock.js';
 import { requestMobileHeaderHidden } from './scrollUtils.js';
 import {
-    API_BASE,
     AUDIO_CACHE_NAME,
     AYAH_COUNTS,
-    EDITIONS,
     RECITERS,
-    fetchWithRetry,
     getBoundedMapEntry,
     getReciterById,
     getSurahNameTR,
@@ -28,15 +25,20 @@ import {
     setBoundedMapEntry,
     viewToPlaybackContext
 } from './constants.js';
+import { globalAyahToCoords } from './playlistsSync.js';
+import { QURAN_COM_REFRESH_MS, downloadSurahAudioMeta, surahAudioMetaKey } from './surahAudioMeta.js';
+import { fetchVerseText } from './textSource.js';
 import { computeSleepEndsAt, isSleepTimerExpired } from './sleepTimerUtils.js';
 import {
-    SURAH_AUDIO_META_CACHE_PREFIX,
     computeSurahResumeSec,
     isPrematureSurahEnded,
     isUnexpectedResetToStart,
-    parseSurahAudioSegments,
     sanitizeSurahSegments
 } from './audioRecoveryUtils.js';
+
+/** (2, 5) -> 12: the verse's number in the whole Qur'an. */
+const toGlobalAyahNumber = (surahNumber, numberInSurah) =>
+    AYAH_COUNTS.slice(0, Number(surahNumber) - 1).reduce((sum, n) => sum + n, 0) + Number(numberInSurah);
 
 export function useQuranAudio({ prefs, data }) {
     const { showToast, offlineManifest, recordReadingActivity } = prefs;
@@ -47,7 +49,7 @@ export function useQuranAudio({ prefs, data }) {
     const {
         surahs, sortedSurahs, ayahs, setAyahs,
         viewMode, activeSurah, setActiveSurah, fetchSurah,
-        rawMatches, detailedResults, loadMoreSearchResults, playlists, activePlaylist, curatedCollectionRef, setBookmark,
+        rawMatches, detailedResults, currentSearchTerm, loadMoreSearchResults, fetchDetailsForMatches, playlists, activePlaylist, curatedCollectionRef, setBookmark,
         autoPlayAfterLoadRef, nextSurahCacheRef, clearJumpScrollTimers, navigate, audioHooksRef
     } = data;
 
@@ -106,6 +108,11 @@ export function useQuranAudio({ prefs, data }) {
     const playlistPlaybackRef = useRef(false);
     const playbackPlaylistRef = useRef(null);
     const playbackQueueRef = useRef([]);         // Isolated queue snapshot for my_notes playback order
+    // The search that playback was started from: { term, matches, loaded: Map }. Survives leaving the search.
+    const searchSessionRef = useRef(null);
+    const fetchAndPlaySingleAyahRef = useRef(null);
+    // Surahs whose timestamps could not be loaded: `${reciter}_${surah}` -> when to try again (epoch ms)
+    const timestampsDownUntilRef = useRef(new Map());
     const playNextRef = useRef(null);
     const playPrevRef = useRef(null);
     const lastTransitionTimeRef = useRef(0);
@@ -161,7 +168,10 @@ export function useQuranAudio({ prefs, data }) {
 
     // Save "Son Okunan" bookmark ONLY during Reader playback (never overwrite when merely browsing another surah!)
     useEffect(() => {
-        if (activeAyah && playbackContextRef.current === 'reader') {
+        // Jumping to a verse (search, Juz, shared link, ribbon) also sets activeAyah, but is not "reading on":
+        // only real playback may move the bookmark. Reading without audio is saved with the bookmark button.
+        const isListening = isPlaying || userIntendedPlayingRef.current;
+        if (activeAyah && isListening && playbackContextRef.current === 'reader') {
             const newBookmark = {
                 surah: activeAyah.surahName,
                 number: activeAyah.number,
@@ -171,7 +181,31 @@ export function useQuranAudio({ prefs, data }) {
             setBookmark(newBookmark);
             safeStorage.setItem('quran_bookmark', JSON.stringify(newBookmark));
         }
-    }, [activeAyah, setBookmark]);
+    }, [activeAyah, isPlaying, setBookmark]);
+
+    // Remember the results of the search that is being played, as long as that search is open
+    useEffect(() => {
+        const session = searchSessionRef.current;
+        if (!session || session.term !== currentSearchTerm || !rawMatches?.length) return;
+        session.matches = rawMatches;
+        detailedResults.forEach(d => session.loaded.set(Number(d.number), d));
+    }, [rawMatches, detailedResults, currentSearchTerm]);
+
+    const isSearchSessionOpen = useCallback(
+        () => !!searchSessionRef.current && searchSessionRef.current.term === currentSearchTerm && (rawMatches?.length || 0) > 0,
+        [currentSearchTerm, rawMatches]
+    );
+
+    /** Verses for the player's queue: the open search, or the remembered one after leaving it. */
+    const getSearchQueue = useCallback(() => {
+        if (isSearchSessionOpen()) return { items: detailedResults, total: rawMatches.length };
+        const session = searchSessionRef.current;
+        if (!session) return { items: [], total: 0 };
+        return {
+            items: session.matches.map(m => session.loaded.get(Number(m.number))).filter(Boolean),
+            total: session.matches.length
+        };
+    }, [isSearchSessionOpen, detailedResults, rawMatches]);
 
     // Mount DOM <audio> directly on document.body
     useEffect(() => {
@@ -243,7 +277,7 @@ export function useQuranAudio({ prefs, data }) {
         } catch {}
     }, []);
 
-    const pauseForTimerOrHifz = useCallback((toastMsg) => {
+    const pauseForTimerOrHifz = useCallback((toastMsg, toastOptions = null) => {
         const audio = audioRef.current;
         userIntendedPlayingRef.current = false;
         isTransitioningRef.current = false;
@@ -256,7 +290,7 @@ export function useQuranAudio({ prefs, data }) {
         stopKeepAlive();
         requestMobileHeaderHidden(false, { graceMs: 0 });
         if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused';
-        if (toastMsg) showToast(toastMsg);
+        if (toastMsg) showToast(toastMsg, toastOptions);
     }, [stopKeepAlive, showToast]);
 
     const cancelSleepTimer = useCallback(() => {
@@ -363,12 +397,16 @@ export function useQuranAudio({ prefs, data }) {
         if (surahAudioMetaInFlightRef.current[mapKey]) return surahAudioMetaInFlightRef.current[mapKey];
 
         const task = (async () => {
-            const cacheKey = `${SURAH_AUDIO_META_CACHE_PREFIX}${rId}_${sNum}`;
+            const cacheKey = surahAudioMetaKey(rId, sNum);
             try {
                 const cached = await bigCache.get(cacheKey);
                 if (cached && cached.audioUrl && Array.isArray(cached.segments) && cached.segments.length > 0) {
                     const sanitizedMeta = { ...cached, segments: sanitizeSurahSegments(cached.segments) };
                     setBoundedMapEntry(surahAudioMetaMapRef.current, mapKey, sanitizedMeta, 15);
+                    // Used as it is; a fresh copy for next time is fetched quietly once a week (Quran.com's terms)
+                    if (navigator.onLine && Date.now() - (Number(cached.fetchedAt) || 0) > QURAN_COM_REFRESH_MS) {
+                        downloadSurahAudioMeta(rId, sNum).catch(() => {});
+                    }
                     return sanitizedMeta;
                 }
             } catch {}
@@ -389,21 +427,16 @@ export function useQuranAudio({ prefs, data }) {
             }
 
             try {
-                const res = await fetchWithRetry(`https://api.quran.com/api/v4/chapter_recitations/${rId}/${sNum}?segments=true`, {}, 2, 500);
-                const dataJson = await res.json();
-                const af = dataJson?.audio_file;
-                if (af && af.audio_url && Array.isArray(af.timestamps) && af.timestamps.length > 0) {
-                    const segments = parseSurahAudioSegments(af.timestamps);
-                    const meta = { reciterId: rId, surahNumber: sNum, audioUrl: af.audio_url, segments };
+                const meta = await downloadSurahAudioMeta(rId, sNum);
+                if (meta) {
                     setBoundedMapEntry(surahAudioMetaMapRef.current, mapKey, meta, 15);
-                    bigCache.set(cacheKey, meta).catch(() => {});
-                    bigCache.remove(`surah_audio_meta_v3_${rId}_${sNum}`).catch(() => {});
-                    bigCache.remove(`surah_audio_meta_v4_${rId}_${sNum}`).catch(() => {});
+                    timestampsDownUntilRef.current.delete(mapKey);
                     return meta;
                 }
             } catch (e) {
                 console.warn(`[SurahAudio] Failed to load timestamps for reciter ${rId} surah ${sNum}:`, e);
             }
+            timestampsDownUntilRef.current.set(mapKey, Date.now() + 60000);
             return null;
         })();
 
@@ -1154,7 +1187,7 @@ export function useQuranAudio({ prefs, data }) {
                 // Offline & uncached: stop cleanly with 0 network retries!
                 if (!navigator.onLine) {
                     retryCountRef.current = 0;
-                    pauseForTimerOrHifz('Bu ses çevrimdışı için indirilmemiş. İnternet bağlantınızı kontrol edin.');
+                    pauseForTimerOrHifz('Bu ses çevrimdışı için indirilmemiş. İnternet bağlantınızı kontrol edin.', { tone: 'warn', duration: 6000 });
                     return;
                 }
                 if (retryCountRef.current < MAX_AUDIO_RETRIES && audio.__activeAyah) {
@@ -1176,7 +1209,7 @@ export function useQuranAudio({ prefs, data }) {
                     }, delay);
                 } else {
                     retryCountRef.current = 0;
-                    pauseForTimerOrHifz('Ses dosyası yüklenemedi. İnternet bağlantınızı kontrol edin.');
+                    pauseForTimerOrHifz('Ses dosyası yüklenemedi. İnternet bağlantınızı kontrol edin.', { tone: 'warn', duration: 6000 });
                 }
             }
         };
@@ -1596,6 +1629,13 @@ export function useQuranAudio({ prefs, data }) {
             playlistPlaybackRef.current = (requestedCtx === 'playlist');
             playbackPlaylistRef.current = (requestedCtx === 'playlist') ? activePlaylist : null;
             playbackQueueRef.current = Array.isArray(options.queue) ? options.queue : [];
+            searchSessionRef.current = requestedCtx === 'search'
+                ? {
+                    term: currentSearchTerm,
+                    matches: rawMatches || [],
+                    loaded: new Map([...detailedResults, ayah].map(d => [Number(d.number), d]))
+                }
+                : null;
             setPlaybackSource({ context: requestedCtx, playlistId: requestedPlaylistId });
             // Clear Hıfz A-B range if starting playback outside Reader
             if (requestedCtx !== 'reader' && hifzRangeRef.current) clearHifzRange();
@@ -1627,11 +1667,17 @@ export function useQuranAudio({ prefs, data }) {
         const offlineEntry = offlineManifestRef.current?.[surahNum] || null;
         const isSurahDownloadedOffline = !!offlineEntry;
         const useOfflineContinuous = !navigator.onLine && isSurahDownloadedOffline;
+        // Without timestamps the one long recording cannot be opened at a verse, so play verse by verse
+        const timestampKey = `${reciterIdRef.current}_${surahNum}`;
+        const timestampsDown = navigator.onLine
+            && (timestampsDownUntilRef.current.get(timestampKey) || 0) > Date.now()
+            && !surahAudioMetaMapRef.current.has(timestampKey);
         const canUseSurahMode = !options.forcePerAyah
             && (repeatMode !== 'one' || hasActiveHifz || useOfflineContinuous)
             && !isPlaylist
             && !isStandaloneCardMode
             && (navigator.onLine || isSurahDownloadedOffline)
+            && !timestampsDown
             && surahNum >= 1 && surahNum <= 114
             && ayahNum >= 1;
 
@@ -1727,8 +1773,23 @@ export function useQuranAudio({ prefs, data }) {
             isTransitioningRef.current = true;
             clearTimeout(muteSafetyTimerRef.current);
             if (needsDeferredSeek) {
+                // Stay silent until the right verse is reached: the start of the surah must never be heard instead.
+                // If its place is still unknown after 2.5 s, that single verse's own recording is played.
                 audio.muted = true;
-                muteSafetyTimerRef.current = setTimeout(() => { audio.muted = false; }, 2000);
+                muteSafetyTimerRef.current = setTimeout(() => {
+                    if (surahPlaybackRef.current !== spState) return;
+                    if (spState.waitingForMeta && navigator.onLine) {
+                        spState.waitingForMeta = false;
+                        timestampsDownUntilRef.current.set(`${rId}_${surahNum}`, Date.now() + 15000);
+                        if (userIntendedPlayingRef.current) {
+                            playAyahRef.current?.(ayah, { ...options, forcePlay: true, forcePerAyah: true, automatic: true, isAdvance: true });
+                        } else {
+                            audio.muted = false;
+                        }
+                        return;
+                    }
+                    muteSafetyTimerRef.current = setTimeout(() => { audio.muted = false; }, 6000);
+                }, 2500);
             } else {
                 audio.muted = false;
             }
@@ -1817,7 +1878,12 @@ export function useQuranAudio({ prefs, data }) {
                         spState.waitingForMeta = false;
                         audio.muted = false;
                         clearTimeout(muteSafetyTimerRef.current);
-                        playAyahRef.current?.(ayah, { ...options, forcePlay: true, forcePerAyah: true });
+                        if (userIntendedPlayingRef.current) {
+                            playAyahRef.current?.(ayah, { ...options, forcePlay: true, forcePerAyah: true, automatic: true, isAdvance: true });
+                        }
+                    } else if (navigator.onLine && userIntendedPlayingRef.current && (audio.currentTime || 0) < 4) {
+                        // No timestamps at all: verse-by-verse keeps the shown verse and the heard verse the same
+                        playAyahRef.current?.(ayah, { ...options, forcePlay: true, forcePerAyah: true, automatic: true, isAdvance: true });
                     }
                 });
             }
@@ -1878,7 +1944,7 @@ export function useQuranAudio({ prefs, data }) {
 
         updateMediaMetadata(ayah);
         if (!options.onlyAudio) setActiveAyah(ayah);
-    }, [viewMode, activePlaylist, activeSurah, ayahs, repeatMode, playbackRate, startKeepAlive, stopKeepAlive, clearHifzRange, clearJumpScrollTimers, getSurahAudioUrl, getPrimaryAudioUrl, fetchSurahAudioMeta, updateMediaMetadata, updateMediaPositionState, nextSurahCacheRef]);
+    }, [viewMode, activePlaylist, activeSurah, ayahs, rawMatches, detailedResults, currentSearchTerm, repeatMode, playbackRate, startKeepAlive, stopKeepAlive, clearHifzRange, clearJumpScrollTimers, getSurahAudioUrl, getPrimaryAudioUrl, fetchSurahAudioMeta, updateMediaMetadata, updateMediaPositionState, nextSurahCacheRef]);
     playAyahRef.current = playAyah;
 
     const startHifzRange = useCallback((startAyah, endAyah, maxRepeats = 0, explicitSurahNum = null) => {
@@ -1896,7 +1962,13 @@ export function useQuranAudio({ prefs, data }) {
         showToast(`Hıfz modu: ${rangeText}${maxRepeats > 0 ? ` (${maxRepeats} tur)` : ' (∞)'}`);
         const targetAyah = ayahs.find(a => Number(a.surahNumber) === Number(targetSurahNum) && Number(a.numberInSurah) === s)
             || surahPlaybackRef.current?.ayahs?.find(a => Number(a.surahNumber) === Number(targetSurahNum) && Number(a.numberInSurah) === s);
-        if (targetAyah) playAyahRef.current?.(targetAyah, { forcePlay: true, automatic: true, isAdvance: true, context: 'reader' });
+        const playOptions = { forcePlay: true, automatic: true, isAdvance: true, context: 'reader' };
+        if (targetAyah) {
+            playAyahRef.current?.(targetAyah, playOptions);
+        } else {
+            // The reader shows another surah by now: load just the first verse of the range
+            fetchAndPlaySingleAyahRef.current?.(toGlobalAyahNumber(targetSurahNum, s), playOptions);
+        }
     }, [isPlayerOpen, activeAyah, activeSurah, ayahs, setHifzRange, showToast]);
 
     const fetchAndPlaySingleAyah = useCallback(async (ayahNumber, options = {}) => {
@@ -1905,43 +1977,63 @@ export function useQuranAudio({ prefs, data }) {
         const abortSignal = fetchSingleAyahAbortRef.current;
 
         try {
-            // Consult IndexedDB surah cache first (offline-friendly!)
-            let remaining = Number(ayahNumber);
-            if (Number.isInteger(remaining) && remaining >= 1 && remaining <= 6236) {
-                for (let i = 0; i < AYAH_COUNTS.length; i++) {
-                    if (remaining <= AYAH_COUNTS[i]) {
-                        const sNum = i + 1;
-                        const cached = await bigCache.get(`quran_surah_v1_${sNum}`);
-                        if (abortSignal.signal.aborted) return;
-                        const hit = cached?.ayahs?.find(a => Number(a.numberInSurah) === remaining);
-                        if (hit) {
-                            playAyahRef.current?.(hit, options);
-                            return;
-                        }
-                        break;
-                    }
-                    remaining -= AYAH_COUNTS[i];
-                }
+            const coords = globalAyahToCoords(ayahNumber);
+            if (!coords) return;
+            const { surahNumber, numberInSurah } = coords;
+            // The device first, so it also works without internet
+            const cached = await bigCache.get(`quran_surah_v1_${surahNumber}`);
+            if (abortSignal.signal.aborted) return;
+            const hit = cached?.ayahs?.find(a => Number(a.numberInSurah) === numberInSurah);
+            if (hit) {
+                playAyahRef.current?.(hit, options);
+                return;
             }
 
-            if (!navigator.onLine) return;
-            const editionsStr = `${EDITIONS.arabic},${EDITIONS.transliteration},${EDITIONS.tr_diyanet},${EDITIONS.tr_yazir},${EDITIONS.tr_ates},${EDITIONS.tr_ozturk},${EDITIONS.tr_yildirim},${EDITIONS.tr_yuksel},${EDITIONS.audio}`;
-            const res = await fetchWithRetry(`${API_BASE}/ayah/${ayahNumber}/editions/${editionsStr}`, { signal: abortSignal.signal });
+            if (!navigator.onLine) {
+                pauseForTimerOrHifz('Sıradaki ayet çevrimdışı için indirilmemiş.', { tone: 'warn', duration: 6000 });
+                return;
+            }
+            const ayah = await fetchVerseText(surahNumber, numberInSurah, { signal: abortSignal.signal });
             if (abortSignal.signal.aborted) return;
-            const d = (await res.json()).data;
-            if (abortSignal.signal.aborted) return;
-            playAyahRef.current?.({
-                number: d[0].number, numberInSurah: d[0].numberInSurah,
-                surahNumber: d[0].surah.number, surahName: getSurahNameTR(d[0].surah.number),
-                text: d[0].text, transliteration: d[1].text, diyanet: d[2].text, yazir: d[3].text,
-                ates: d[4].text, ozturk: d[5].text, yildirim: d[6].text, yuksel: d[7].text, audio: d[8].audio
-            }, options);
+            if (!ayah) throw new Error('Ayet bulunamadı');
+            playAyahRef.current?.(ayah, options);
         } catch (e) {
-            if (e?.name !== 'AbortError') console.error('Failed to fetch ayah:', e);
+            if (e?.name === 'AbortError' || abortSignal.signal.aborted) return;
+            console.error('Failed to fetch ayah:', e);
+            pauseForTimerOrHifz('Sıradaki ayet yüklenemedi. İnternet bağlantınızı kontrol edin.', { tone: 'warn', duration: 6000 });
         } finally {
             if (fetchSingleAyahAbortRef.current === abortSignal) fetchSingleAyahAbortRef.current = null;
         }
-    }, []);
+    }, [pauseForTimerOrHifz]);
+
+    fetchAndPlaySingleAyahRef.current = fetchAndPlaySingleAyah;
+
+    /** Goes on with the remembered search results after the user has left (or replaced) that search. */
+    const playFromSearchSession = useCallback(async (direction, options = {}) => {
+        const session = searchSessionRef.current;
+        const currentNum = Number(audioRef.current?.__activeAyah?.number);
+        const idx = session ? session.matches.findIndex(m => Number(m.number) === currentNum) : -1;
+        let nextIdx = idx + direction;
+        if (idx !== -1 && nextIdx >= session.matches.length && repeatModeRef.current === 'all') nextIdx = 0;
+        if (idx === -1 || nextIdx < 0 || nextIdx >= session.matches.length) {
+            if (direction > 0) pauseForTimerOrHifz('Arama sonuçları bitti.');
+            return;
+        }
+        const match = session.matches[nextIdx];
+        let next = session.loaded.get(Number(match.number));
+        if (!next) {
+            const token = playTokenRef.current;
+            [next] = await fetchDetailsForMatches([match]);
+            // Closed, or something else was started while we were waiting
+            if (searchSessionRef.current !== session || token !== playTokenRef.current) return;
+            if (!next) {
+                pauseForTimerOrHifz('Sıradaki sonuç yüklenemedi. İnternet bağlantınızı kontrol edin.', { tone: 'warn', duration: 6000 });
+                return;
+            }
+            session.loaded.set(Number(next.number), next);
+        }
+        playAyahRef.current?.(next, { forcePlay: true, automatic: !!options.automatic, isAdvance: true });
+    }, [fetchDetailsForMatches, pauseForTimerOrHifz]);
 
     const playNext = useCallback((options = {}) => {
         const actualOptions = (options && typeof options.preventDefault === 'function') ? {} : options;
@@ -1953,6 +2045,22 @@ export function useQuranAudio({ prefs, data }) {
         const hr = hifzRangeRef.current;
 
         const sp = surahPlaybackRef.current;
+        if (sp && activeCtx === 'reader' && !surahEnded && !sp.segments?.length) {
+            // Timestamps not here (yet): go to the next VERSE, never to the next surah
+            const nextNum = sp.currentAyahNum + 1;
+            const hasHifz = hr && hr.surahNumber === sp.surahNumber;
+            const targetNum = hasHifz && nextNum > hr.endAyah ? hr.startAyah : nextNum;
+            const list = sp.ayahs?.length > 1 ? sp.ayahs : ayahs;
+            const target = list.find(a => Number(a.surahNumber) === sp.surahNumber && Number(a.numberInSurah) === targetNum);
+            if (target) {
+                playAyahRef.current?.(target, { forcePlay: true, automatic: isAutomatic, isAdvance: true });
+                return;
+            }
+            if (targetNum <= (AYAH_COUNTS[sp.surahNumber - 1] || 0) && audioRef.current?.__activeAyah?.number) {
+                fetchAndPlaySingleAyah(Number(audioRef.current.__activeAyah.number) + 1, { forcePlay: true, automatic: isAutomatic, isAdvance: true });
+                return;
+            }
+        }
         if (sp && activeCtx === 'reader') {
             if (!surahEnded && sp.segments && sp.segments.length > 0) {
                 let nextNum = sp.currentAyahNum + 1;
@@ -2033,9 +2141,22 @@ export function useQuranAudio({ prefs, data }) {
                 const startObj = ayahs.find(a => Number(a.surahNumber) === hr.surahNumber && Number(a.numberInSurah) === hr.startAyah);
                 if (startObj) {
                     playAyahRef.current?.(startObj, { forcePlay: true, automatic: isAutomatic, isAdvance: true });
-                    return;
+                } else {
+                    // The reader shows another surah: the range still has to start over, not run on past its end
+                    fetchAndPlaySingleAyah(toGlobalAyahNumber(hr.surahNumber, hr.startAyah), { forcePlay: true, automatic: isAutomatic, isAdvance: true });
                 }
+                return;
             }
+        }
+
+        // The search was closed or replaced by another one: continue with the results that were being played
+        if (activeCtx === 'search' && !isSearchSessionOpen()) {
+            if (isAutomatic && sleepTimerModeRef.current === 'end_of_surah' && !searchSessionRef.current) {
+                triggerSleepExpiry('Liste tamamlandı, uyku zamanlayıcısı oynatmayı durdurdu.');
+                return;
+            }
+            playFromSearchSession(1, { automatic: isAutomatic });
+            return;
         }
 
         const list = isPlaylistMode
@@ -2052,6 +2173,8 @@ export function useQuranAudio({ prefs, data }) {
             } else if (activeCtx !== 'reader' && list.length > 0) {
                 // Active track was filtered out or removed mid-playback -> resume cleanly from start of updated list
                 playAyahRef.current?.(list[0], { forcePlay: true, automatic: isAutomatic, isAdvance: true });
+            } else {
+                pauseForTimerOrHifz('Çalınacak başka ayet kalmadı.');
             }
             return;
         }
@@ -2065,7 +2188,8 @@ export function useQuranAudio({ prefs, data }) {
                 if (added && added.length > 0) {
                     playAyahRef.current?.(added[0], { forcePlay: true, automatic: isAutomatic, isAdvance: true, context: 'search' });
                 } else {
-                    pauseForTimerOrHifz('Arama sonuçları bitti.');
+                    // Search left meanwhile, or the batch could not be loaded
+                    playFromSearchSession(1, { automatic: isAutomatic });
                 }
             });
         } else if (idx === list.length - 1 && sleepTimerModeRef.current === 'end_of_surah') {
@@ -2105,7 +2229,7 @@ export function useQuranAudio({ prefs, data }) {
                 }
             }
         }
-    }, [rawMatches, detailedResults, loadMoreSearchResults, ayahs, activeAyah, repeatMode, activeSurah, sortedSurahs, fetchAndPlaySingleAyah, pauseForTimerOrHifz, triggerSleepExpiry, clearHifzRange, updateMediaMetadata, updateMediaPositionState, setAyahs, setActiveSurah, fetchSurah, navigate, nextSurahCacheRef, autoPlayAfterLoadRef]);
+    }, [rawMatches, detailedResults, isSearchSessionOpen, playFromSearchSession, loadMoreSearchResults, ayahs, activeAyah, repeatMode, activeSurah, sortedSurahs, fetchAndPlaySingleAyah, pauseForTimerOrHifz, triggerSleepExpiry, clearHifzRange, updateMediaMetadata, updateMediaPositionState, setAyahs, setActiveSurah, fetchSurah, navigate, nextSurahCacheRef, autoPlayAfterLoadRef]);
 
     const playPrev = useCallback((options = {}) => {
         const actualOptions = (options && typeof options.preventDefault === 'function') ? {} : options;
@@ -2143,6 +2267,11 @@ export function useQuranAudio({ prefs, data }) {
             return;
         }
 
+        if (activeCtx === 'search' && !isSearchSessionOpen()) {
+            playFromSearchSession(-1, { automatic: actualOptions.automatic || false });
+            return;
+        }
+
         const list = isPlaylistMode
             ? (playbackQueueRef.current?.length > 0 ? playbackQueueRef.current : (playingPlaylist.items || []))
             : activeCtx === 'my_notes'
@@ -2162,7 +2291,7 @@ export function useQuranAudio({ prefs, data }) {
         if (idx > 0) {
             playAyahRef.current?.(list[idx - 1], { automatic: actualOptions.automatic || false, isAdvance: true });
         }
-    }, [detailedResults, ayahs, activeAyah, fetchAndPlaySingleAyah, updateMediaMetadata, updateMediaPositionState]);
+    }, [detailedResults, ayahs, activeAyah, isSearchSessionOpen, playFromSearchSession, fetchAndPlaySingleAyah, updateMediaMetadata, updateMediaPositionState]);
 
     playNextRef.current = playNext;
     playPrevRef.current = playPrev;
@@ -2203,6 +2332,7 @@ export function useQuranAudio({ prefs, data }) {
         playlistPlaybackRef.current = false;
         playbackPlaylistRef.current = null;
         playbackQueueRef.current = [];
+        searchSessionRef.current = null;
         setPlaybackSource({ context: 'reader', playlistId: null });
         if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'none';
         requestMobileHeaderHidden(false, { graceMs: 360 });
@@ -2219,9 +2349,30 @@ export function useQuranAudio({ prefs, data }) {
             playAyah: (ayah, opts) => playAyahRef.current?.(ayah, opts),
             prefetchSurahAudioMeta: (sNum) => fetchSurahAudioMeta(sNum, reciterIdRef.current),
             prefetchAudio: (ayah) => prefetchAudioRef.current?.(ayah),
+            // The surah that should have played next could not be opened: show "stopped", not a silent "playing"
+            autoPlayFailed: () => {
+                const audio = audioRef.current;
+                if (userIntendedPlayingRef.current && (!audio || audio.paused || audio.ended)) pauseForTimerOrHifz();
+            },
             isUserPlaying: () => userIntendedPlayingRef.current
         };
-    }, [audioHooksRef, resetAudioEngine, fetchSurahAudioMeta]);
+    }, [audioHooksRef, resetAudioEngine, fetchSurahAudioMeta, pauseForTimerOrHifz]);
+
+    // Safety net: if the sound has stopped for good but the button still says "playing", correct the button.
+    // Loading, recovery and "next surah is being fetched" are normal pauses and get time to finish.
+    useEffect(() => {
+        if (!isPlaying) return;
+        let silentSince = 0;
+        const id = setInterval(() => {
+            const audio = audioRef.current;
+            const busy = surahRecoveryTimerRef.current || errorRetryTimerRef.current
+                || fetchSingleAyahAbortRef.current || autoPlayAfterLoadRef.current;
+            if (!audio || busy || (!audio.paused && !audio.ended)) { silentSince = 0; return; }
+            if (!silentSince) { silentSince = Date.now(); return; }
+            if (Date.now() - silentSince >= 8000) pauseForTimerOrHifz('Ses durdu. Devam etmek için oynat düğmesine basın.', { tone: 'warn', duration: 6000 });
+        }, 2000);
+        return () => clearInterval(id);
+    }, [isPlaying, pauseForTimerOrHifz, autoPlayAfterLoadRef]);
 
     // Look up word-by-word segments for the active verse (compatible with ALL 6 reciters!)
     const getVerseWordSegments = useCallback((surahNumber, numberInSurah) => {
@@ -2284,6 +2435,7 @@ export function useQuranAudio({ prefs, data }) {
         playbackRate, setPlaybackRate, repeatMode, setRepeatMode,
         autoScrollEnabled, setAutoScrollEnabled,
         playbackSource, playbackContextRef, playlistPlaybackRef, playbackPlaylistRef, playbackQueueRef,
+        getSearchQueue, isSearchSessionOpen,
         getVerseWordSegments, seekToWord, segmentsReadyVersion
     }), [
         activeAyah, isPlaying, isPlayerOpen, playAyah, playNext, playPrev, closePlayer,
@@ -2291,6 +2443,7 @@ export function useQuranAudio({ prefs, data }) {
         sleepTimerMode, sleepEndsAt, setSleepTimer, cancelSleepTimer,
         hifzRange, setHifzRange, clearHifzRange, startHifzRange,
         playbackRate, repeatMode, autoScrollEnabled, playbackSource,
+        getSearchQueue, isSearchSessionOpen,
         getVerseWordSegments, seekToWord, segmentsReadyVersion
     ]);
 }
