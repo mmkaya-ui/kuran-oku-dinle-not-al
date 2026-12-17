@@ -299,6 +299,19 @@ async function revealMobileHeader(page) {
     }).toPass({ timeout: 15000 });
 }
 
+/** The same without leaving the place: a small scroll up, still far from the top. */
+async function nudgeMobileHeader(page) {
+    if (page.viewportSize().width >= 768) return;
+    for (const top of [480, 410]) {
+        await page.evaluate((y) => {
+            const el = document.getElementById('main-scroll');
+            el.scrollTop = y;
+            el.dispatchEvent(new Event('scroll'));
+        }, top);
+        await page.waitForTimeout(80);
+    }
+}
+
 /**
  * While a recitation is followed, the phone header may hide again at any moment: show it and press, until it worked.
  * On a slow machine a press can arrive after its time was up; it counts, because a second one means something else.
@@ -324,7 +337,7 @@ async function pressHeaderTab(page, name, reveal = revealMobileHeader) {
 
 test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
     test('Reader, ViewSettings, Cüz/Sayfa/Hatim, PlayerBar (Kâri, Sleep, Hıfz A-B), Notes & Playlists', async ({ page, browserName }) => {
-        test.slow(browserName === 'webkit', 'Uzun test: WebKit’te tek başına 50 saniyeye yaklaşıyor');
+        test.slow(true, 'Uzun test');
         const errors = [];
         page.on('pageerror', err => errors.push(`pageerror: ${err.message}`));
         page.on('console', msg => { if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`); });
@@ -620,7 +633,7 @@ test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
         // 5. Personal Note with #ders hashtag -> Notlarım Tab (tag filter, playback highlight & Print/PDF)
         await firstAyahCard.getByRole('button', { name: /Not al/i }).click();
         await firstAyahCard.locator('textarea').fill('Test tefsir notum #ders');
-        await page.getByRole('button', { name: /Notlarım/i }).click();
+        await pressHeaderTab(page, /Notlarım/i);
         await expect(page.locator('#main-scroll')).toContainText('Test tefsir notum');
         await expect(page.getByTestId('note-tag-filters')).toContainText('#ders (1)');
         await expect(page.getByRole('button', { name: /Yazdır \/ PDF/i })).toBeVisible();
@@ -825,7 +838,7 @@ test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
         expect(readerScrollAfterPlaylistAdvance).toBeGreaterThan(300);
 
         // 2. Click Listelerim (1st tap) -> returns directly INSIDE Liste A!
-        await page.getByRole('button', { name: /Listelerim/i }).click();
+        await pressHeaderTab(page, /Listelerim/i, nudgeMobileHeader);
         await expect(page.getByRole('heading', { name: 'Liste A' })).toBeVisible();
         await expect(page.locator('[id^="ayah-"] >> visible=true').nth(1).getByRole('button', { name: /^Dur$/i })).toBeVisible();
 
@@ -867,7 +880,7 @@ test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
         await player.getByRole('button', { name: 'Çaları kapat' }).click();
 
         // 4. Search -> "Listeye Dön" MUST preserve Reader's saved scroll position & double-tap Kur'an scrolls to top!
-        await page.getByRole('button', { name: /^Kur'an$/i }).click();
+        await pressHeaderTab(page, /^Kur'an$/i);
         await page.waitForTimeout(120); // let double-rAF scroll restoration settle before manually scrolling
         await page.evaluate(() => {
             const el = document.getElementById('main-scroll');
@@ -881,18 +894,8 @@ test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
         await expect.poll(() => page.evaluate(() => document.getElementById('main-scroll').scrollTop)).toBeGreaterThan(300);
 
         // Second tap on Kur'an tab while already in Reader -> scrolls cleanly back to top (0)!
-        // (On phones the header may just be sliding away: a small scroll up, still far from the top, brings the tabs back)
-        await pressHeaderTab(page, /^Kur'an$/i, async () => {
-            if (page.viewportSize().width >= 768) return;
-            for (const top of [480, 410]) {
-                await page.evaluate((y) => {
-                    const el = document.getElementById('main-scroll');
-                    el.scrollTop = y;
-                    el.dispatchEvent(new Event('scroll'));
-                }, top);
-                await page.waitForTimeout(80);
-            }
-        });
+        // (On phones the header may just be sliding away: a small scroll up brings the tabs back)
+        await pressHeaderTab(page, /^Kur'an$/i, nudgeMobileHeader);
         await expect.poll(() => page.evaluate(() => document.getElementById('main-scroll').scrollTop)).toBeLessThan(20);
 
         expect(errors).toEqual([]);
