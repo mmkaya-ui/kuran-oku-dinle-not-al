@@ -300,8 +300,14 @@ test.describe('Düzeltilen hataların kalıcı testleri', () => {
                 36: { surahNumber: 36, surahName: 'Yâsîn', reciterId: 6, reciterName: 'Husari', audioUrl: url, bytes: 5000, downloadedAt: 1 }
             }));
         });
+        const stored = () => page.evaluate(async () => [
+            (await (await caches.open('quran-audio-v2')).keys()).length,
+            Object.keys(JSON.parse(localStorage.getItem('quran_offline_surahs_v1') || '{}')).join()
+        ]);
+        await expect.poll(stored).toEqual([1, '36']);
         await page.reload();
         await expect(card(page, 1, 1)).toBeVisible();
+        expect(await stored(), 'the browser kept the recording over the reload').toEqual([1, '36']);
         const menu = await openMenu(page);
         await menu.getByRole('button', { name: /^Çevrimdışı/ }).click();
         await menu.getByRole('button', { name: /Tüm Kur'an Ses/ }).click();

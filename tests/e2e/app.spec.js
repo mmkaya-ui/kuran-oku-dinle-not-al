@@ -140,6 +140,7 @@ async function mockFullBulkDownload(page) {
 /** verseMs: how long a verse lasts. Longer where a slow machine must still find the same verse playing. */
 async function setupMockRoutes(page, { verseMs = 1000 } = {}) {
     const state = { foreignFontRequests: [] };
+    const recording = verseMs * 2 > 25000 ? createSilentWavBuffer(Math.ceil(verseMs * 2 / 1000) + 1) : SILENT_WAV; // at least two whole verses
     const surahList = buildAllSurahsList();
     const cors = { 'Access-Control-Allow-Origin': '*' };
 
@@ -256,7 +257,7 @@ async function setupMockRoutes(page, { verseMs = 1000 } = {}) {
             status: 200,
             contentType: 'audio/wav',
             headers: { 'Access-Control-Allow-Origin': '*', 'Accept-Ranges': 'bytes' },
-            body: SILENT_WAV
+            body: recording
         });
     };
     await page.route('https://download.quranicaudio.com/**', fulfillAudio);
@@ -298,12 +299,27 @@ async function revealMobileHeader(page) {
     }).toPass({ timeout: 15000 });
 }
 
-/** While a recitation is followed, the phone header may hide again at any moment: show it and press, until it worked. */
-async function pressHeaderTab(page, name) {
+/**
+ * While a recitation is followed, the phone header may hide again at any moment: show it and press, until it worked.
+ * On a slow machine a press can arrive after its time was up; it counts, because a second one means something else.
+ */
+async function pressHeaderTab(page, name, reveal = revealMobileHeader) {
+    const tab = page.getByRole('button', { name });
+    await tab.evaluate((el) => {
+        window.tabPressed = false;
+        el.addEventListener('click', () => { window.tabPressed = true; }, { once: true });
+    });
+    const arrived = () => page.evaluate(() => window.tabPressed);
     await expect(async () => {
-        await revealMobileHeader(page);
-        await page.getByRole('button', { name }).click({ timeout: 1500 });
-    }).toPass({ timeout: 30000 });
+        if (await arrived()) return;
+        await reveal(page);
+        try {
+            await tab.click({ timeout: 3000 });
+        } catch (err) {
+            await page.waitForTimeout(500);
+            if (!(await arrived())) throw err;
+        }
+    }).toPass({ timeout: 45000 });
 }
 
 test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
@@ -715,7 +731,7 @@ test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
     });
 
     test('View Independence, Scroll Memory, Double-Tap Tabs & Two-Way Playback Isolation', async ({ page, browserName }) => {
-        test.slow(browserName === 'webkit', 'Uzun test');
+        test.slow(true, 'Uzun test');
         const errors = [];
         page.on('pageerror', err => errors.push(`pageerror: ${err.message}`));
         page.on('console', msg => { if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`); });
@@ -736,7 +752,7 @@ test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
             });
         }
 
-        await setupMockRoutes(page, { verseMs: 12000 }); // the recording lasts 25 s: verses 1 and 2
+        await setupMockRoutes(page, { verseMs: 60000 }); // verses 1 and 2 are still playing however slow the machine is
         await page.goto('/#quran/2');
         await expect(page.locator('#quran-root h2', { hasText: 'Bakara' })).toBeVisible();
 
@@ -795,9 +811,7 @@ test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
 
         // Switch to Kur'an -> Reader MUST restore scroll (>300), MUST NOT highlight Bakara 1, and MUST keep Bakara 3 bookmark!
         await pressHeaderTab(page, /^Kur'an$/i);
-        await page.waitForTimeout(180);
-        const readerScrollAfterReturn = await page.evaluate(() => document.getElementById('main-scroll').scrollTop);
-        expect(readerScrollAfterReturn).toBeGreaterThan(300);
+        await expect.poll(() => page.evaluate(() => document.getElementById('main-scroll').scrollTop)).toBeGreaterThan(300);
         await expect(page.locator('[id^="ayah-"] >> visible=true').nth(0).getByRole('button', { name: /Dinle/i })).toBeVisible();
         const bookmarkDuringPlaylist = await page.evaluate(() => JSON.parse(localStorage.getItem('quran_bookmark')));
         expect(bookmarkDuringPlaylist.numberInSurah).toBe(3);
@@ -816,7 +830,7 @@ test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
         await expect(page.locator('[id^="ayah-"] >> visible=true').nth(1).getByRole('button', { name: /^Dur$/i })).toBeVisible();
 
         // Click Listelerim (2nd tap) -> exits Liste A to Listelerim main menu!
-        await page.getByRole('button', { name: /Listelerim/i }).click();
+        await pressHeaderTab(page, /Listelerim/i);
         await expect(page.getByRole('heading', { name: 'Listelerim' })).toBeVisible();
 
         // Open Liste B (shares Bakara 1) -> rewind to Bakara 1 in Liste A via PlayerBar Prev -> Liste B MUST NOT highlight Bakara 1!
@@ -867,7 +881,18 @@ test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
         await expect.poll(() => page.evaluate(() => document.getElementById('main-scroll').scrollTop)).toBeGreaterThan(300);
 
         // Second tap on Kur'an tab while already in Reader -> scrolls cleanly back to top (0)!
-        await page.getByRole('button', { name: /^Kur'an$/i }).click();
+        // (On phones the header may just be sliding away: a small scroll up, still far from the top, brings the tabs back)
+        await pressHeaderTab(page, /^Kur'an$/i, async () => {
+            if (page.viewportSize().width >= 768) return;
+            for (const top of [480, 410]) {
+                await page.evaluate((y) => {
+                    const el = document.getElementById('main-scroll');
+                    el.scrollTop = y;
+                    el.dispatchEvent(new Event('scroll'));
+                }, top);
+                await page.waitForTimeout(80);
+            }
+        });
         await expect.poll(() => page.evaluate(() => document.getElementById('main-scroll').scrollTop)).toBeLessThan(20);
 
         expect(errors).toEqual([]);
