@@ -34,6 +34,9 @@ export const EDITIONS = {
     tr_yuksel: "tr.yuksel"
 };
 
+/** The header's colour in each theme; the phone's status bar takes the same one (also set in index.html) */
+export const HEADER_COLORS = { light: '#047857', dark: '#064e3b', sepia: '#3d2e1e' };
+
 // All 6 Turkish translations available for customizable display
 export const TRANSLATIONS_META = [
     { key: 'diyanet',  label: 'Diyanet Vakfı',       short: 'Diyanet',   featured: true },

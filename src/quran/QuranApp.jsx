@@ -2,7 +2,7 @@ import React, { Suspense, useState, useEffect, useRef, useCallback } from 'react
 import ReactDOM from 'react-dom/client';
 import { QuranProvider, useQuranPrefs, useQuranToast, useQuranData, useQuranAudio } from './QuranContext.jsx';
 import { FOCUS_SEARCH_EVENT } from '../lib/quranRouter.js';
-import { UI_SCALES, safeStorage } from './constants.js';
+import { HEADER_COLORS, UI_SCALES, safeStorage } from './constants.js';
 import { isMobileViewport, registerMobileHeaderHandler } from './scrollUtils.js';
 import { useModalBackHandler } from './useModalBackHandler.js';
 import ErrorBoundary, { ChunkErrorBoundary } from './components/ErrorBoundary.jsx';
@@ -321,6 +321,7 @@ const AppContainer = () => {
         document.documentElement.classList.toggle('sepia', themeMode === 'sepia');
         const metaColorScheme = document.querySelector('meta[name="color-scheme"]');
         if (metaColorScheme) metaColorScheme.setAttribute('content', isDark ? 'dark' : 'only light');
+        document.querySelector('meta[name="theme-color"]')?.setAttribute('content', HEADER_COLORS[themeMode] || HEADER_COLORS.light);
         safeStorage.setItem('theme', themeMode);
     }, [themeMode]);
 

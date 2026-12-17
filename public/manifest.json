@@ -8,8 +8,8 @@
     "scope": "./",
     "display": "standalone",
     "display_override": ["window-controls-overlay", "standalone"],
-    "background_color": "#047857",
-    "theme_color": "#047857",
+    "background_color": "#064e3b",
+    "theme_color": "#064e3b",
     "categories": ["education", "lifestyle"],
     "shortcuts": [
         {
