@@ -537,19 +537,33 @@ test.describe('Playback Recovery, 6-Reciter Word Sync, Turkish WBW & Search Stre
         await expect(page.getByRole('heading', { name: 'Kehf', exact: true })).toBeVisible({ timeout: 10000 });
 
         const kehf1Card = page.locator(`#ayah-${getGlobalAyahID(18, 1)}`);
-        const kehf2Card = page.locator(`#ayah-${getGlobalAyahID(18, 2)}`);
         await kehf1Card.getByRole('button', { name: /Dinle/i }).click();
         await expect(playerRegion).toBeVisible({ timeout: 10000 });
 
+        // Measured inside the page against the voice itself: which words were lit while the voice was between `from` and `to`?
+        // (Looking from outside is too slow on a busy machine, because the sound keeps playing meanwhile.)
+        const expectWordDuring = async (from, to, wordIndex) => {
+            await expect(async () => {
+                const seen = await page.evaluate(async ({ from: start, to: end }) => {
+                    const audio = document.querySelector('body > audio');
+                    for (let i = 0; i < 40 && (audio.readyState < 1 || audio.seeking); i++) await new Promise(r => setTimeout(r, 50));
+                    audio.currentTime = start;
+                    audio.dispatchEvent(new Event('timeupdate'));
+                    const words = new Set();
+                    const giveUp = performance.now() + 2000;
+                    while (performance.now() < giveUp && audio.currentTime < end) {
+                        await new Promise(r => requestAnimationFrame(r));
+                        if (audio.currentTime < end) words.add(document.querySelector('#ayah-2142 [data-word-active="true"]')?.dataset.wordIndex || '-');
+                    }
+                    return [...words];
+                }, { from, to });
+                expect(seen).toContain(wordIndex);
+            }).toPass({ timeout: 10000 });
+        };
+
         // Test Afasi (Reciter 7): early word #1 of Ayah 2 at 0.700s MUST switch Ayah 2 + highlight Word #1 at 0.760s (NOT delayed until 1.000s!)
-        await page.evaluate(async () => {
-            const audio = document.querySelector('body > audio');
-            for (let i = 0; i < 40 && audio.readyState < 1; i++) await new Promise(r => setTimeout(r, 50));
-            audio.currentTime = 0.76;
-            audio.dispatchEvent(new Event('timeupdate'));
-        });
+        await expectWordDuring(0.76, 1.24, '1');
         await expect(playerRegion).toContainText('Kehf 2/110 Ayet', { timeout: 5000 });
-        await expect(kehf2Card.locator('[data-word-active="true"]')).toHaveAttribute('data-word-index', '1', { timeout: 3000 });
 
         // Zero early transition check at real 1.0x speed: 70ms BEFORE word #2 starts (1.250s -> set 1.180s, wait 2 RAF frames ~32ms -> ~1.212s < 1.250s), word #1 MUST STILL be active!
         const wordBeforeBoundary = await page.evaluate(async () => {
@@ -564,11 +578,7 @@ test.describe('Playback Recovery, 6-Reciter Word Sync, Turkish WBW & Search Stre
         }
 
         // Exact transition check: 15ms AFTER word #2 starts (1.265s), word #2 MUST be active immediately!
-        await page.evaluate(() => {
-            const audio = document.querySelector('body > audio');
-            audio.currentTime = 1.265;
-        });
-        await expect(kehf2Card.locator('[data-word-active="true"]')).toHaveAttribute('data-word-index', '2', { timeout: 2000 });
+        await expectWordDuring(1.265, 1.6, '2');
 
         // Cycle through ALL 6 RECITERS via the real PlayerBar reciter UI and verify exact word highlight sync for each at real 1.0x speed!
         for (const reciter of RECITERS) {
@@ -585,24 +595,10 @@ test.describe('Playback Recovery, 6-Reciter Word Sync, Turkish WBW & Search Stre
             const w2Start = reciter.id === 7 ? 1.28 : (1.0 + offsetSec + 0.35);
             const w3Start = reciter.id === 7 ? 1.64 : (1.0 + offsetSec + 0.68);
 
-            // The sound really plays meanwhile and a word lasts only ~0.3 s, so a busy machine may look too late: seek again then
-            const expectWordAt = async (t, wordIndex) => {
-                await expect(async () => {
-                    await page.evaluate(async ({ t: sec, rId }) => {
-                        const audio = document.querySelector('body > audio');
-                        const expectedFrag = `reciter_${rId}_18.wav`;
-                        for (let i = 0; i < 60 && (!audio.src.includes(expectedFrag) || audio.readyState < 1 || audio.seeking); i++) {
-                            await new Promise(r => setTimeout(r, 50));
-                        }
-                        audio.currentTime = sec;
-                        audio.dispatchEvent(new Event('timeupdate'));
-                    }, { t, rId: reciter.id });
-                    await expect(kehf2Card.locator('[data-word-active="true"]')).toHaveAttribute('data-word-index', wordIndex, { timeout: 500 });
-                }).toPass({ timeout: 8000 });
-            };
-            await expectWordAt(w1Start, '1');
-            await expectWordAt(w2Start, '2');
-            await expectWordAt(w3Start, '3');
+            await page.waitForFunction((id) => document.querySelector('body > audio').src.includes(`reciter_${id}_18.wav`), reciter.id);
+            await expectWordDuring(w1Start, w1Start + 0.24, '1');
+            await expectWordDuring(w2Start, w2Start + 0.24, '2');
+            await expectWordDuring(w3Start, w3Start + 0.2, '3');
         }
 
         // Verify Şatri (id=4, currently selected as last reciter in RECITERS!) micro-gap bridging on Kehf 17 (20ms gap: 16.280..16.300 -> check at 16.290!)
