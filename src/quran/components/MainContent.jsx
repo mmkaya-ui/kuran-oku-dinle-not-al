@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import React, { Suspense, useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { useQuranPrefs, useQuranDownload, useQuranData, useQuranAudio } from '../QuranContext.jsx';
 import {
     AYAH_COUNTS,
@@ -17,12 +17,14 @@ import { formatBytes } from '../offlineManager.js';
 import { clearProgrammaticScroll, isProgrammaticScrollActive, markProgrammaticScroll, markUserManualScroll, scrollToAyahElement } from '../scrollUtils.js';
 import { TAJWEED_LEGEND } from '../tajweedParser.js';
 import AyahCard from './AyahCard.jsx';
+import DataCareStrip from './DataCareStrip.jsx';
 import { ChunkErrorBoundary } from './ErrorBoundary.jsx';
 import FlowReadingView from './FlowReadingView.jsx';
+import { lazyWithRetry } from '../lazyWithRetry.jsx';
 
 // Lazy-loaded secondary tabs (keeps initial QuranApp chunk lean while preserving Keep-Alive after first visit)
-const MyNotesView = lazy(() => import('./MyNotesView.jsx'));
-const PlaylistsView = lazy(() => import('./PlaylistsView.jsx'));
+const MyNotesView = lazyWithRetry(() => import('./MyNotesView.jsx'));
+const PlaylistsView = lazyWithRetry(() => import('./PlaylistsView.jsx'));
 
 const ViewFallback = () => (
     <div className="flex items-center justify-center py-12 text-emerald-600 dark:text-emerald-400">
@@ -54,11 +56,11 @@ const MainContent = ({ onOpenMobileSidebar, mobileHeaderHidden = false, setMobil
     } = useQuranPrefs();
     const { downloadingSurah, bulkDownload } = useQuranDownload();
     const {
-        viewMode, setViewMode, activeSurah, ayahs,
+        viewMode, activeSurah, ayahs,
         searching, handleSearch, exitSearch, jumpToSurahAyah, currentSearchTerm, searchTerms,
         allSearchMatches, searchSurahFilter, setSearchSurahFilter, searchSuggestions,
         rawMatches, detailedResults, loadMoreSearchResults,
-        loading, loadingText, fetchError, activePlaylist, setActivePlaylist, setPlaylists, renamePlaylist,
+        loading, loadingText, fetchError, activePlaylist, closePlaylist, setPlaylists, renamePlaylist,
         selectedAyahs, setSelectedAyahs, bookmark, ribbons, clearRibbonBookmark, fetchSurah, surahs, sortedSurahs,
         displayLimit, setDisplayLimit, playlistLimit, setPlaylistLimit, jumpTargetRef, skipDisplayResetRef, scrollPositionsRef,
         currentMushafPage, goToNextPage, goToPrevPage
@@ -402,7 +404,7 @@ const MainContent = ({ onOpenMobileSidebar, mobileHeaderHidden = false, setMobil
 
                 {/* Mobile Surah Select + Cüz/Sayfa/Hatim Drawer Trigger */}
                 {!loading && !searching && viewMode === 'reader' && (
-                    <div data-testid="mobile-surah-bar" className={`md:hidden sticky left-0 w-full z-10 bg-white dark:bg-black border-b border-gray-200 dark:border-neutral-800 pt-1 px-2 pb-2 shadow-sm flex gap-1.5 mb-4 rounded-lg transition-transform duration-300 ease-out ${showMobileSelect ? 'mobile-surah-bar-visible translate-y-0 top-0' : '-translate-y-full -top-20 pointer-events-none'}`}>
+                    <div data-testid="mobile-surah-bar" className={`md:hidden sticky left-0 w-full z-10 bg-white dark:bg-black border-b border-gray-200 dark:border-neutral-800 pt-1 px-2 pb-2 shadow-sm flex gap-1.5 mb-4 rounded-lg transition-[transform,opacity] duration-300 ease-out ${showMobileSelect ? 'mobile-surah-bar-visible translate-y-0 top-0' : '-translate-y-full -top-20 pointer-events-none'}`}>
                         <button
                             type="button"
                             onClick={onOpenMobileSidebar}
@@ -420,7 +422,7 @@ const MainContent = ({ onOpenMobileSidebar, mobileHeaderHidden = false, setMobil
                                     const num = parseInt(e.target.value, 10);
                                     if (isNaN(num)) return;
                                     const surah = surahs.find(s => s.number === num);
-                                    if (surah) fetchSurah(surah);
+                                    if (surah) fetchSurah(surah, { resetJump: true });
                                 }}
                                 className="w-full p-1.5 pr-7 rounded border border-gray-200 dark:border-neutral-800 bg-white dark:bg-black dark:text-white focus:ring-emerald-500 text-sm appearance-none truncate"
                                 value={activeSurah?.number || 1}
@@ -443,6 +445,8 @@ const MainContent = ({ onOpenMobileSidebar, mobileHeaderHidden = false, setMobil
                         </button>
                     </div>
                 )}
+
+                <DataCareStrip visible={!loading && !searching && viewMode === 'reader'} />
 
                 {/* Continue Reading Banner */}
                 {showContinueReading && (
@@ -811,7 +815,7 @@ const MainContent = ({ onOpenMobileSidebar, mobileHeaderHidden = false, setMobil
                                         <p className="text-xs text-slate-500 dark:text-slate-400 mb-3">{activePlaylist.desc}</p>
                                     )}
                                     <div className="flex flex-wrap justify-center gap-2 mt-2.5">
-                                        <button onClick={() => { setActivePlaylist(null); setViewMode('playlists_list'); }} className="text-sm bg-white dark:bg-black px-4 py-2 rounded-full shadow-sm border border-slate-200/80 dark:border-neutral-800 hover:bg-slate-50 transition-colors">Geri Dön</button>
+                                        <button onClick={closePlaylist} className="text-sm bg-white dark:bg-black px-4 py-2 rounded-full shadow-sm border border-slate-200/80 dark:border-neutral-800 hover:bg-slate-50 transition-colors">Geri Dön</button>
                                         {filteredPlaylistItems.length > 0 && (
                                             <button
                                                 type="button"

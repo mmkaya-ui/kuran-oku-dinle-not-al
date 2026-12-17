@@ -33,8 +33,8 @@ const ArabicVerseText = React.memo(({
     const fontFamily = getArabicFontMeta(viewPrefs?.arabicFont).fontFamily;
 
     const words = useMemo(
-        () => splitVerseIntoWords(rawText, { isTajweed }),
-        [rawText, isTajweed]
+        () => splitVerseIntoWords(rawText, { isTajweed, verseKey: `${Number(surahNumber)}:${Number(numberInSurah)}` }),
+        [rawText, isTajweed, surahNumber, numberInSurah]
     );
 
     const [activeWordIdx, setActiveWordIdx] = useState(null);

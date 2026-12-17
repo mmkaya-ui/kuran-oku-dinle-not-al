@@ -1,28 +1,30 @@
 /**
  * 3-Tier Offline Quran Download Manager:
- *  Tier 1 — Full Quran Text + 6 Meals + 114 Diyanet Tafsirs + 604-Page Map + Search Index (~28 MB)
+ *  Tier 1 — Full Quran Text + 6 Meals + 114 Diyanet Tafsirs + Search Index (~28 MB)
  *  Tier 2 — Individual Surah (or Juz) Text + Tafsir + Word/Ayah Timestamps + Continuous MP3
  *  Tier 3 — Full Quran Audio Pack (114 Surahs for selected reciter, resumable & cancellable)
  */
-import { bigCache } from '../lib/storage.js';
+import { StorageWriteError, bigCache } from '../lib/storage.js';
 import {
-    API_BASE,
     AUDIO_CACHE_NAME,
-    EDITIONS,
     TAFSIR_CACHE_NAME,
-    combineAyahEditions,
     fetchWithRetry,
-    getReciterById,
     getSurahNameTR,
+    isCacheableSurah,
+    isCompleteSurah,
     normalizeText,
     safeStorage,
     stripArabicDiacritics
 } from './constants.js';
+import { fetchFullTextFromApi, fetchOwnFullText, fetchSurahText, forEachScriptSurah } from './textSource.js';
 import { WBW_CACHE_NAME, clearWbwMemoryCache, fetchSurahWordByWord } from './wordByWord.js';
-import { SURAH_AUDIO_META_CACHE_PREFIX, parseSurahAudioSegments } from './audioRecoveryUtils.js';
+import { QURAN_COM_REFRESH_MS, downloadSurahAudioMeta, surahAudioMetaKey } from './surahAudioMeta.js';
 
 const OFFLINE_MANIFEST_KEY = 'quran_offline_surahs_v1';
 const FULLTEXT_META_KEY = 'quran_offline_fulltext_v1';
+const tafsirUrlFor = (sNum) => `./data/tafsir/diyanet/${sNum}.json`;
+const surahTextKey = (sNum) => `quran_surah_v1_${sNum}`;
+const FULLTEXT_REQUIRED_BYTES = 45 * 1024 * 1024;
 
 export function formatBytes(bytes) {
     const n = Number(bytes) || 0;
@@ -53,6 +55,14 @@ export async function getStorageEstimate() {
         }
     } catch {}
     return { usage: 0, quota: 0, formattedUsage: '0 KB', formattedQuota: '' };
+}
+
+/** Stops before a download that cannot fit, instead of failing halfway. Unknown free space never blocks. */
+async function ensureFreeSpace(bytesNeeded) {
+    const { usage, quota } = await getStorageEstimate();
+    if (quota > 0 && bytesNeeded > 0 && quota - usage < bytesNeeded) {
+        throw new StorageWriteError({ name: 'QuotaExceededError' });
+    }
 }
 
 export function loadOfflineManifest() {
@@ -107,96 +117,44 @@ const throwIfAborted = (signal) => {
 
 /**
  * TIER 1: Downloads ALL 114 Surahs (Arabic + Transliteration + 6 Turkish Meals),
- * full offline search index, 604-page Mushaf map, and all 114 Diyanet Kur'an Yolu Tafsirs (~28 MB).
+ * full offline search index and all 114 Diyanet Kur'an Yolu Tafsirs (~28 MB).
  */
 export async function downloadFullQuranTextAndTafsir({ includeAltScripts = false, includeWbw = false, signal, onProgress } = {}) {
     await requestPersistentStorage();
+    await ensureFreeSpace(FULLTEXT_REQUIRED_BYTES);
     throwIfAborted(signal);
 
     onProgress?.({ percent: 2, label: 'Kur’an metin ve 6 meal indiriliyor...' });
 
-    const bulkKeys = [
-        { key: 'arabic',          ed: EDITIONS.arabic,          label: 'Arapça metin' },
-        { key: 'transliteration', ed: EDITIONS.transliteration, label: 'Türkçe okunuş' },
-        { key: 'diyanet',         ed: EDITIONS.tr_diyanet,      label: 'Diyanet meali' },
-        { key: 'yazir',           ed: EDITIONS.tr_yazir,        label: 'Elmalılı meali' },
-        { key: 'ates',            ed: EDITIONS.tr_ates,         label: 'Süleyman Ateş meali' },
-        { key: 'ozturk',          ed: EDITIONS.tr_ozturk,       label: 'Yaşar Nuri meali' },
-        { key: 'yildirim',        ed: EDITIONS.tr_yildirim,     label: 'Suat Yıldırım meali' },
-        { key: 'yuksel',          ed: EDITIONS.tr_yuksel,       label: 'Edip Yüksel meali' }
-    ];
-
-    const editionSurahs = {};
-    for (let i = 0; i < bulkKeys.length; i++) {
-        throwIfAborted(signal);
-        const item = bulkKeys[i];
-        onProgress?.({
-            percent: 4 + Math.round((i / bulkKeys.length) * 34),
-            label: `${item.label} indiriliyor (${i + 1}/${bulkKeys.length})...`
-        });
-        const res = await fetchWithRetry(`${API_BASE}/quran/${item.ed}`, { signal }, 2, 400);
-        const json = await res.json();
-        const surahs = json?.data?.surahs;
-        if (!Array.isArray(surahs) || surahs.length !== 114) {
-            throw new Error(`${item.label} eksiksiz alınamadı`);
-        }
-        editionSurahs[item.key] = surahs;
-    }
+    // Our own site gives everything in one file; the API is only the fallback (one request per text)
+    const surahList = await fetchOwnFullText({ signal }) || await fetchFullTextFromApi({
+        signal,
+        onEdition: (i, total, label) => onProgress?.({
+            percent: 4 + Math.round((i / total) * 34),
+            label: `${label} indiriliyor (${i + 1}/${total})...`
+        })
+    });
 
     throwIfAborted(signal);
     onProgress?.({ percent: 40, label: '114 sure ve arama indeksi kaydediliyor...' });
 
-    // Store all 114 surahs into IndexedDB + build full offline search index + surah catalog in one pass
-    const defaultReciter = getReciterById(7);
-    const baseSurahs = editionSurahs.arabic;
+    // Store all 114 surahs into IndexedDB + build the full offline search index in one pass
     const searchIndex = [];
-    const surahCatalog = [];
-    for (let sIdx = 0; sIdx < baseSurahs.length; sIdx++) {
+    for (const { meta, ayahs } of surahList) {
         throwIfAborted(signal);
-        const arSurah = baseSurahs[sIdx];
-        const sNum = arSurah.number;
-        const trSurahName = getSurahNameTR(sNum);
-        const ayahs = (arSurah.ayahs || []).map((arAyah, aIdx) => {
-            const transliteration = editionSurahs.transliteration[sIdx]?.ayahs?.[aIdx]?.text || '';
-            const diyanet = editionSurahs.diyanet[sIdx]?.ayahs?.[aIdx]?.text || '';
-            const yazir = editionSurahs.yazir[sIdx]?.ayahs?.[aIdx]?.text || '';
-            const ates = editionSurahs.ates[sIdx]?.ayahs?.[aIdx]?.text || '';
-            const ozturk = editionSurahs.ozturk[sIdx]?.ayahs?.[aIdx]?.text || '';
-            const yildirim = editionSurahs.yildirim[sIdx]?.ayahs?.[aIdx]?.text || '';
-            const yuksel = editionSurahs.yuksel[sIdx]?.ayahs?.[aIdx]?.text || '';
+        ayahs.forEach((a) => {
             searchIndex.push({
-                surah: { number: sNum },
-                number: arAyah.number,
-                numberInSurah: arAyah.numberInSurah,
-                normalizedText: normalizeText(`${diyanet} ${yazir} ${ates} ${ozturk} ${yildirim} ${yuksel} ${transliteration} ${stripArabicDiacritics(arAyah.text || '')}`)
+                surah: { number: meta.number },
+                number: a.number,
+                numberInSurah: a.numberInSurah,
+                normalizedText: normalizeText(`${a.diyanet} ${a.yazir} ${a.ates} ${a.ozturk} ${a.yildirim} ${a.yuksel} ${a.transliteration} ${stripArabicDiacritics(a.text || '')}`)
             });
-            return {
-                ...arAyah,
-                surahName: trSurahName,
-                surahNumber: sNum,
-                transliteration,
-                diyanet,
-                yazir,
-                ates,
-                ozturk,
-                yildirim,
-                yuksel,
-                audio: defaultReciter.getAyahUrl(sNum, arAyah.numberInSurah)
-            };
         });
-        const meta = {
-            number: sNum,
-            name: arSurah.name,
-            englishName: arSurah.englishName,
-            numberOfAyahs: ayahs.length,
-            revelationType: arSurah.revelationType
-        };
-        surahCatalog.push(meta);
-        await bigCache.set(`quran_surah_v1_${sNum}`, { meta, ayahs });
+        // Strict: a full device must stop the download with a clear message, not end in a false "hazır ✓"
+        await bigCache.setStrict(surahTextKey(meta.number), { meta, ayahs });
     }
 
-    await bigCache.set('quran_surah_list_v1', surahCatalog).catch(() => {});
-    await bigCache.set('quran_index_v3', searchIndex).catch(() => {});
+    await bigCache.setStrict('quran_index_v3', searchIndex);
     await bigCache.remove('quran_index_v2').catch(() => {});
     await bigCache.remove('quran_index_v2_ts').catch(() => {});
 
@@ -209,47 +167,28 @@ export async function downloadFullQuranTextAndTafsir({ includeAltScripts = false
         import('./components/PlaylistsView.jsx')
     ]);
 
-    // Cache 604-page Mushaf metadata
-    try {
-        throwIfAborted(signal);
-        const metaRes = await fetchWithRetry(`${API_BASE}/meta`, { signal }, 2, 400);
-        const metaJson = await metaRes.json();
-        const pages = metaJson?.data?.pages?.references;
-        if (Array.isArray(pages) && pages.length >= 604) {
-            await bigCache.set('quran_meta_pages_v1', pages);
-        }
-    } catch (err) {
-        if (err?.name === 'AbortError') throw err;
-    }
-
     // Optionally download Uthmani & Tajweed bulk editions
     let altScriptBytes = 0;
     let downloadedScripts = false;
     if (includeAltScripts) {
         const altScripts = [
-            { id: 'uthmani', edition: 'quran-uthmani', label: 'Osmanî Hat' },
-            { id: 'tajweed', edition: 'quran-tajweed', label: 'Renkli Tecvid' }
+            { id: 'uthmani', label: 'Osmanî Hat' },
+            { id: 'tajweed', label: 'Renkli Tecvid' }
         ];
         let scriptsOk = 0;
         for (const sc of altScripts) {
             throwIfAborted(signal);
             onProgress?.({ percent: 48, label: `${sc.label} indiriliyor...` });
             try {
-                const res = await fetchWithRetry(`${API_BASE}/quran/${sc.edition}`, { signal }, 2, 400);
-                const json = await res.json();
-                const list = json?.data?.surahs || [];
-                if (list.length === 114) {
-                    for (const s of list) {
-                        throwIfAborted(signal);
-                        const map = {};
-                        (s.ayahs || []).forEach(a => { map[a.numberInSurah] = a.text; });
-                        await bigCache.set(`quran_script_v1_${sc.id}_${s.number}`, map);
-                    }
-                    altScriptBytes += 2 * 1024 * 1024;
-                    scriptsOk++;
-                }
+                await forEachScriptSurah(sc.id, async (surahNumber, map) => {
+                    throwIfAborted(signal);
+                    await bigCache.setStrict(`quran_script_v1_${sc.id}_${surahNumber}`, map);
+                }, { signal });
+                altScriptBytes += 2 * 1024 * 1024;
+                scriptsOk++;
             } catch (err) {
-                if (err?.name === 'AbortError') throw err;
+                if (err?.name === 'AbortError' || err?.name === 'StorageWriteError') throw err;
+                console.warn(`[Offline] ${sc.label} indirilemedi:`, err);
             }
         }
         downloadedScripts = scriptsOk === altScripts.length;
@@ -292,7 +231,7 @@ export async function downloadFullQuranTextAndTafsir({ includeAltScripts = false
                 for (let s = start; s < Math.min(115, start + batchSize); s++) {
                     batch.push((async () => {
                         try {
-                            const url = `./data/tafsir/diyanet/${s}.json`;
+                            const url = tafsirUrlFor(s);
                             const existing = await tafsirCache.match(url, { ignoreVary: true });
                             if (existing && existing.ok) {
                                 const len = parseInt(existing.headers.get('content-length') || '0', 10);
@@ -300,8 +239,8 @@ export async function downloadFullQuranTextAndTafsir({ includeAltScripts = false
                                 cachedTafsirs++;
                                 return;
                             }
-                            const res = await fetch(url, { signal });
-                            if (res.ok) {
+                            const res = await fetchWithRetry(url, { signal }, 2, 400);
+                            if (isJsonResponse(res)) {
                                 const len = parseInt(res.headers.get('content-length') || '0', 10);
                                 tafsirBytes += len || 145000;
                                 await tafsirCache.put(url, res.clone());
@@ -313,6 +252,7 @@ export async function downloadFullQuranTextAndTafsir({ includeAltScripts = false
                     })());
                 }
                 await Promise.all(batch);
+                throwIfAborted(signal);
                 const pct = basePct + Math.round((Math.min(114, start + batchSize - 1) / 114) * spanPct);
                 onProgress?.({
                     percent: Math.min(98, pct),
@@ -324,6 +264,11 @@ export async function downloadFullQuranTextAndTafsir({ includeAltScripts = false
         if (err?.name === 'AbortError') throw err;
     }
 
+    // Read back what is really on the device before promising anything to the user
+    const storedKeys = new Set(await bigCache.keysStrict());
+    const textReady = surahList.every(s => storedKeys.has(surahTextKey(s.meta.number))) && storedKeys.has('quran_index_v3');
+    if (!textReady) throw new StorageWriteError(null);
+
     const wbwApproxBytes = wbwCount * 95 * 1024;
     const meta = {
         surahCount: 114,
@@ -331,13 +276,105 @@ export async function downloadFullQuranTextAndTafsir({ includeAltScripts = false
         tafsirCount: cachedTafsirs,
         hasScripts: downloadedScripts,
         hasWbw: wbwCount === 114,
+        requestedExtras: !!(includeAltScripts || includeWbw),
         wbwCount,
         approxBytes: tafsirBytes + altScriptBytes + wbwApproxBytes + 12 * 1024 * 1024,
         completedAt: Date.now()
     };
     saveFullTextOfflineMeta(meta);
-    onProgress?.({ percent: 100, label: 'Tüm Kur’an metin, 6 meal ve tefsirler çevrimdışı hazır ✓' });
+    onProgress?.({ percent: 100, label: describeFullTextPackage(meta) });
     return meta;
+}
+
+/** True when everything the user asked for is really there (older packages carry no details and count as complete). */
+export function isFullTextPackageComplete(meta) {
+    if (!meta) return false;
+    if (meta.hasTafsir === false) return false;
+    return !meta.requestedExtras || (!!meta.hasScripts && !!meta.hasWbw);
+}
+
+/** Honest one-line result: names whatever could not be downloaded. */
+export function describeFullTextPackage(meta) {
+    if (!meta) return '';
+    const missing = [];
+    if (!meta.hasTafsir) missing.push(`tefsir ${meta.tafsirCount || 0}/114`);
+    if (meta.requestedExtras && !meta.hasScripts) missing.push('Osmanî/Tecvid hat');
+    if (meta.requestedExtras && !meta.hasWbw) missing.push(`kelime manası ${meta.wbwCount || 0}/114`);
+    return missing.length === 0
+        ? 'Tüm Kur’an metin, 6 meal ve tefsirler çevrimdışı hazır ✓'
+        : `Metin ve 6 meal hazır. Eksik kalan: ${missing.join(', ')}. "Güncelle" ile tamamlayabilirsiniz.`;
+}
+
+const isJsonResponse = (res) => !!res?.ok && !/text\/html/i.test(res.headers?.get?.('content-type') || '');
+
+const STALL_TIMEOUT_MS = 30000;
+const MIN_AUDIO_BYTES = 2048;
+
+/** One attempt to download an MP3. Fails when the connection stalls or the file arrives incomplete. */
+async function downloadAudioOnce(url, { signal, onBytes }) {
+    const controller = new AbortController();
+    let stalled = false;
+    let stallTimer = null;
+    const armStallTimer = () => {
+        clearTimeout(stallTimer);
+        stallTimer = setTimeout(() => { stalled = true; controller.abort(); }, STALL_TIMEOUT_MS);
+    };
+    const onAbort = () => controller.abort();
+    signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+        armStallTimer();
+        const res = await fetch(url, { mode: 'cors', signal: controller.signal });
+        if (!res.ok) {
+            const err = new Error(`Ses dosyası indirilemedi (HTTP ${res.status})`);
+            err.nonRetryable = res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429;
+            throw err;
+        }
+        const contentType = res.headers.get('content-type') || 'audio/mpeg';
+        if (/text\/html|json/i.test(contentType)) throw new Error('Ses yerine başka bir dosya geldi');
+        const expected = parseInt(res.headers.get('content-length') || '0', 10);
+        if (expected > 0) await ensureFreeSpace(expected);
+
+        let blob;
+        if (res.body && typeof res.body.getReader === 'function') {
+            const reader = res.body.getReader();
+            const chunks = [];
+            let received = 0;
+            while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                armStallTimer();
+                chunks.push(value);
+                received += value.byteLength;
+                onBytes?.(received, expected);
+            }
+            blob = new Blob(chunks, { type: contentType });
+        } else {
+            blob = await res.blob();
+        }
+        if (blob.size < MIN_AUDIO_BYTES || (expected > 0 && blob.size < expected)) {
+            throw new Error('Ses dosyası eksik indi');
+        }
+        return { blob, contentType };
+    } catch (err) {
+        if (signal?.aborted) throwIfAborted(signal);
+        if (stalled) throw new Error('Bağlantı durdu, ses indirilemedi');
+        throw err;
+    } finally {
+        clearTimeout(stallTimer);
+        signal?.removeEventListener('abort', onAbort);
+    }
+}
+
+async function downloadAudio(url, options) {
+    for (let attempt = 0; ; attempt++) {
+        try {
+            return await downloadAudioOnce(url, options);
+        } catch (err) {
+            if (err?.name === 'AbortError' || err?.name === 'StorageWriteError' || err?.nonRetryable || attempt >= 2) throw err;
+            await new Promise(r => setTimeout(r, 800 * (attempt + 1)));
+            throwIfAborted(options.signal);
+        }
+    }
 }
 
 /**
@@ -354,21 +391,12 @@ export async function downloadSurahForOffline({ surahNumber, reciter, signal, on
 
     onProgress?.(5);
 
-    // 1. Ensure Surah text + 6 translations are cached in IndexedDB (single editions request)
-    const textCacheKey = `quran_surah_v1_${sNum}`;
-    const existingText = await bigCache.get(textCacheKey);
-    if (!existingText || !Array.isArray(existingText.ayahs) || existingText.ayahs.length === 0) {
-        const editionsStr = `${EDITIONS.arabic},${EDITIONS.transliteration},${EDITIONS.tr_diyanet},${EDITIONS.tr_yazir},${EDITIONS.tr_ates},${EDITIONS.tr_ozturk},${EDITIONS.tr_yildirim},${EDITIONS.tr_yuksel},${EDITIONS.audio}`;
-        const editionsRes = await fetchWithRetry(`${API_BASE}/surah/${sNum}/editions/${editionsStr}`, { signal });
-        const editionsData = await editionsRes.json();
-        const firstEd = Array.isArray(editionsData?.data) ? editionsData.data[0] : null;
-        const baseAyahs = Array.isArray(firstEd?.ayahs) ? firstEd.ayahs : [];
-        const combinedAyahs = combineAyahEditions(baseAyahs, editionsData.data, sNum);
-        if (combinedAyahs.length === 0) {
-            throw new Error('Sure metni indirilemedi.');
-        }
-        const { ayahs: _stripAyahs, ...slimMeta } = firstEd || {};
-        await bigCache.set(textCacheKey, { meta: slimMeta, ayahs: combinedAyahs });
+    // 1. Ensure Surah text + 6 translations are cached in IndexedDB 
+    const existingText = await bigCache.get(surahTextKey(sNum));
+    if (!isCompleteSurah(existingText?.ayahs, sNum)) {
+        const { meta, ayahs } = await fetchSurahText(sNum, { signal });
+        if (!isCacheableSurah(ayahs, sNum)) throw new Error('Sure metni eksiksiz indirilemedi.');
+        await bigCache.setStrict(surahTextKey(sNum), { meta, ayahs });
     }
     throwIfAborted(signal);
     onProgress?.(18);
@@ -376,9 +404,9 @@ export async function downloadSurahForOffline({ surahNumber, reciter, signal, on
     // 2. Cache Diyanet local Tafsir JSON in persistent Tafsir CacheStorage (best-effort)
     try {
         const tafsirCache = await caches.open(TAFSIR_CACHE_NAME);
-        const tafsirUrl = `./data/tafsir/diyanet/${sNum}.json`;
-        const res = await fetch(tafsirUrl, { signal });
-        if (res.ok) await tafsirCache.put(tafsirUrl, res.clone());
+        const tafsirUrl = tafsirUrlFor(sNum);
+        const res = await fetchWithRetry(tafsirUrl, { signal }, 2, 400);
+        if (isJsonResponse(res)) await tafsirCache.put(tafsirUrl, res);
     } catch (err) {
         if (err?.name === 'AbortError') throw err;
     }
@@ -387,19 +415,12 @@ export async function downloadSurahForOffline({ surahNumber, reciter, signal, on
     // 3. Ensure Quran.com v4 ayah + word timestamps are cached for this reciter
     let audioUrl = reciter.getSurahUrl(sNum);
     try {
-        const metaKey = `${SURAH_AUDIO_META_CACHE_PREFIX}${reciter.id}_${sNum}`;
-        const cachedMeta = await bigCache.get(metaKey);
-        if (cachedMeta?.audioUrl) {
-            audioUrl = cachedMeta.audioUrl;
-        } else {
-            const res = await fetchWithRetry(`https://api.quran.com/api/v4/chapter_recitations/${reciter.id}/${sNum}?segments=true`, { signal }, 2, 400);
-            const data = await res.json();
-            const af = data?.audio_file;
-            if (af?.audio_url && Array.isArray(af.timestamps)) {
-                audioUrl = af.audio_url;
-                const segments = parseSurahAudioSegments(af.timestamps);
-                await bigCache.set(metaKey, { reciterId: reciter.id, surahNumber: sNum, audioUrl, segments });
-            }
+        const cachedMeta = await bigCache.get(surahAudioMetaKey(reciter.id, sNum));
+        const isFresh = cachedMeta?.audioUrl && Date.now() - (Number(cachedMeta.fetchedAt) || 0) < QURAN_COM_REFRESH_MS;
+        if (cachedMeta?.audioUrl) audioUrl = cachedMeta.audioUrl;
+        if (!isFresh) {
+            const meta = await downloadSurahAudioMeta(reciter.id, sNum, { signal, retries: 3, timeoutMs: 20000 });
+            if (meta) audioUrl = meta.audioUrl;
         }
     } catch (err) {
         if (err?.name === 'AbortError') throw err;
@@ -408,47 +429,28 @@ export async function downloadSurahForOffline({ surahNumber, reciter, signal, on
     onProgress?.(35);
 
     // 4. Download & cache full continuous Surah MP3 with byte progress
-    const audioRes = await fetch(audioUrl, { mode: 'cors', signal });
-    if (!audioRes.ok) throw new Error(`Ses dosyası indirilemedi (HTTP ${audioRes.status})`);
-
-    const contentLength = parseInt(audioRes.headers.get('content-length') || '0', 10);
-    const contentType = audioRes.headers.get('content-type') || 'audio/mpeg';
-    let finalBlob;
-
-    if (audioRes.body && typeof audioRes.body.getReader === 'function') {
-        const reader = audioRes.body.getReader();
-        const chunks = [];
-        let received = 0;
-        while (true) {
-            throwIfAborted(signal);
-            const { done, value } = await reader.read();
-            if (done) break;
-            chunks.push(value);
-            received += value.byteLength;
-            if (contentLength > 0) {
-                const pct = 35 + Math.min(60, Math.round((received / contentLength) * 60));
-                onProgress?.(pct);
-            }
+    const { blob: finalBlob, contentType } = await downloadAudio(audioUrl, {
+        signal,
+        onBytes: (received, expected) => {
+            if (expected > 0) onProgress?.(35 + Math.min(60, Math.round((received / expected) * 60)));
         }
-        finalBlob = new Blob(chunks, { type: contentType });
-    } else {
-        finalBlob = await audioRes.blob();
-    }
+    });
+    throwIfAborted(signal);
 
-    const totalBytes = finalBlob.size || contentLength || 0;
+    const totalBytes = finalBlob.size;
     try {
         const audioCache = await caches.open(AUDIO_CACHE_NAME);
-        const cacheResp = new Response(finalBlob, {
+        await audioCache.put(audioUrl, new Response(finalBlob, {
             status: 200,
             headers: {
                 'Content-Type': contentType,
                 'Content-Length': String(totalBytes),
                 'Accept-Ranges': 'bytes'
             }
-        });
-        await audioCache.put(audioUrl, cacheResp);
+        }));
+        if (!(await audioCache.match(audioUrl))) throw new Error('not stored');
     } catch (err) {
-        throw new Error('Cihaz depolama alanı yetersiz — ses önbelleğe kaydedilemedi.');
+        throw new StorageWriteError(err);
     }
     onProgress?.(100);
 
@@ -487,51 +489,127 @@ export async function downloadFullQuranAudio({
     onSurahComplete
 } = {}) {
     await requestPersistentStorage();
-    const manifest = loadOfflineManifest();
-    let totalBytes = Object.values(manifest).reduce((s, e) => s + (Number(e.bytes) || 0), 0);
+    const cachedUrls = await readCachedAudioUrls();
+    const sumBytes = (m) => Object.values(m).reduce((s, e) => s + (Number(e.bytes) || 0), 0);
+    let totalBytes = sumBytes(loadOfflineManifest());
     let completed = 0;
     let skipped = 0;
+    let failuresInARow = 0;
+    const failed = [];
 
-    for (let i = 0; i < surahNumbers.length; i++) {
+    for (const sNum of surahNumbers) {
         throwIfAborted(signal);
-        const sNum = surahNumbers[i];
         const sName = getSurahNameTR(sNum);
-        const existing = manifest[sNum];
+        const position = completed + failed.length;
+        const existing = loadOfflineManifest()[sNum];
 
-        if (existing && existing.reciterId === reciter.id) {
+        // Trust the list only if the audio file is really still on the device
+        const stillStored = existing && (!cachedUrls || cachedUrls.has(toAbsoluteUrl(existing.audioUrl)));
+        if (stillStored && Number(existing.reciterId) === Number(reciter.id)) {
             completed++;
             skipped++;
             onProgress?.({
-                percent: Math.round((completed / surahNumbers.length) * 100),
+                percent: Math.round(((position + 1) / surahNumbers.length) * 100),
                 label: `${sName} zaten hazır (${completed}/${surahNumbers.length}) · ${formatBytes(totalBytes)}`
             });
             continue;
         }
 
-        const { entry, manifest: updated } = await downloadSurahForOffline({
-            surahNumber: sNum,
-            reciter,
-            signal,
-            onProgress: (subPct) => {
-                const overall = Math.round(((completed + subPct / 100) / surahNumbers.length) * 100);
-                onProgress?.({
-                    percent: Math.min(99, overall),
-                    label: `${sNum}. ${sName} indiriliyor (${completed + 1}/${surahNumbers.length}) · ${formatBytes(totalBytes)}`
-                });
-            }
-        });
-
-        manifest[sNum] = entry;
-        totalBytes = Object.values(updated).reduce((s, e) => s + (Number(e.bytes) || 0), 0);
-        completed++;
-        onSurahComplete?.(updated);
+        try {
+            const { manifest: updated } = await downloadSurahForOffline({
+                surahNumber: sNum,
+                reciter,
+                signal,
+                onProgress: (subPct) => {
+                    const overall = Math.round(((position + subPct / 100) / surahNumbers.length) * 100);
+                    onProgress?.({
+                        percent: Math.min(99, overall),
+                        label: `${sNum}. ${sName} indiriliyor (${position + 1}/${surahNumbers.length}) · ${formatBytes(totalBytes)}`
+                    });
+                }
+            });
+            totalBytes = sumBytes(updated);
+            completed++;
+            failuresInARow = 0;
+            onSurahComplete?.(updated);
+        } catch (err) {
+            if (err?.name === 'AbortError' || err?.name === 'StorageWriteError') throw err;
+            // One bad file must not throw away the whole pack; a dead connection must not loop 114 times
+            console.warn(`[Offline] ${sName} atlandı:`, err);
+            failed.push(sNum);
+            failuresInARow++;
+            if (failuresInARow >= 3) throw err;
+        }
     }
 
     onProgress?.({
         percent: 100,
-        label: `${surahNumbers.length} sure ses paketi hazır (${formatBytes(totalBytes)}) ✓`
+        label: failed.length === 0
+            ? `${surahNumbers.length} sure ses paketi hazır (${formatBytes(totalBytes)}) ✓`
+            : `${completed} sure hazır, ${failed.length} sure indirilemedi`
     });
-    return { manifest: loadOfflineManifest(), completed, skipped, totalBytes };
+    return { manifest: loadOfflineManifest(), completed, skipped, failed, totalBytes };
+}
+
+/** Surahs stored with another reciter: starting a full pack for `reciterId` replaces these recordings. */
+export function listSurahsOfOtherReciters(manifest, reciterId) {
+    return Object.values(manifest || {}).filter(e => e && Number(e.reciterId) !== Number(reciterId));
+}
+
+const toAbsoluteUrl = (url) => {
+    try { return new URL(url, typeof window !== 'undefined' ? window.location.href : undefined).href; } catch { return String(url || ''); }
+};
+
+/** URLs really present in the audio cache, or null when that cannot be checked. */
+async function readCachedAudioUrls() {
+    if (typeof window === 'undefined' || !('caches' in window)) return null;
+    try {
+        const cache = await caches.open(AUDIO_CACHE_NAME);
+        return new Set((await cache.keys()).map(req => req.url));
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Browsers may silently delete stored files when space is low. Compares our "hazır" lists with what is
+ * really on the device and drops what is gone, so the app never promises something it does not have.
+ */
+export async function reconcileOfflineState() {
+    const manifest = loadOfflineManifest();
+    const fullText = loadFullTextOfflineMeta();
+    const lostSurahs = [];
+
+    if (Object.keys(manifest).length > 0) {
+        const cachedUrls = await readCachedAudioUrls();
+        if (cachedUrls) {
+            const latest = loadOfflineManifest(); // it may have grown while we were reading
+            for (const [key, entry] of Object.entries(manifest)) {
+                if (!latest[key] || latest[key].downloadedAt !== entry.downloadedAt) continue;
+                if (!entry?.audioUrl || !cachedUrls.has(toAbsoluteUrl(entry.audioUrl))) {
+                    lostSurahs.push(Number(key));
+                    delete latest[key];
+                }
+            }
+            if (lostSurahs.length > 0) saveOfflineManifest(latest);
+        }
+    }
+
+    let fullTextLost = false;
+    if (fullText) {
+        try {
+            const keys = new Set(await bigCache.keysStrict());
+            const textOk = keys.has('quran_index_v3')
+                && Array.from({ length: 114 }, (_, i) => surahTextKey(i + 1)).every(k => keys.has(k));
+            if (!textOk) {
+                fullTextLost = true;
+                saveFullTextOfflineMeta(null);
+            }
+        } catch {
+            // Unreadable right now: keep the mark rather than guess
+        }
+    }
+    return { manifest: loadOfflineManifest(), fullText: loadFullTextOfflineMeta(), lostSurahs, fullTextLost };
 }
 
 export async function removeOfflineSurah(surahNumber) {
@@ -559,10 +637,22 @@ export async function clearAllOfflineSurahs() {
     return {};
 }
 
+/**
+ * Deletes the full text package. Surahs downloaded one by one (with audio) keep their own text and tafsir,
+ * because they are still listed as ready for offline use.
+ */
 export async function clearFullTextOffline() {
+    const keepSurahs = new Set(Object.keys(loadOfflineManifest()).map(Number).filter(n => n >= 1 && n <= 114));
     if ('caches' in window) {
         try {
-            await caches.delete(TAFSIR_CACHE_NAME);
+            if (keepSurahs.size === 0) {
+                await caches.delete(TAFSIR_CACHE_NAME);
+            } else {
+                const keepUrls = new Set([...keepSurahs].map(n => toAbsoluteUrl(tafsirUrlFor(n))));
+                const tafsirCache = await caches.open(TAFSIR_CACHE_NAME);
+                const requests = await tafsirCache.keys();
+                await Promise.all(requests.filter(r => !keepUrls.has(r.url)).map(r => tafsirCache.delete(r)));
+            }
         } catch {}
         try {
             await caches.delete(WBW_CACHE_NAME);
@@ -570,15 +660,16 @@ export async function clearFullTextOffline() {
     }
     clearWbwMemoryCache();
     try {
-        await bigCache.removeMatching((key) =>
-            key.startsWith('quran_surah_v1_')
-            || key.startsWith('quran_script_v1_')
-            || key.startsWith('quran_wbw_tr_v1_')
-            || key.startsWith('quran_wbw_tr_v2_')
-            || key === 'quran_index_v3'
-            || key === 'quran_meta_pages_v1'
-        );
+        await bigCache.removeMatching((key) => {
+            const text = /^quran_surah_v1_(\d+)$/.exec(key);
+            if (text) return !keepSurahs.has(Number(text[1]));
+            return key.startsWith('quran_script_v1_')
+                || key.startsWith('quran_wbw_tr_v1_')
+                || key.startsWith('quran_wbw_tr_v2_')
+                || key === 'quran_index_v3'
+                || key === 'quran_meta_pages_v1';
+        });
     } catch {}
     saveFullTextOfflineMeta(null);
-    return null;
+    return { keptSurahs: [...keepSurahs].sort((a, b) => a - b) };
 }

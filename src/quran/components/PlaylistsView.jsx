@@ -5,7 +5,7 @@ import { CURATED_COLLECTIONS } from '../sajdahAndCollections.js';
 
 const PlaylistsView = () => {
     const { showToast } = useQuranPrefs();
-    const { playlists, setPlaylists, renamePlaylist, activePlaylist, setActivePlaylist, openCuratedCollection, setViewMode } = useQuranData();
+    const { playlists, setPlaylists, renamePlaylist, activePlaylist, setActivePlaylist, openPlaylist, openCuratedCollection } = useQuranData();
     const { closePlayer, playbackPlaylistRef } = useQuranAudio();
     const [editingId, setEditingId] = useState(null);
     const [editingName, setEditingName] = useState('');
@@ -34,7 +34,7 @@ const PlaylistsView = () => {
         reader.onload = (ev) => {
             try {
                 const data = JSON.parse(ev.target.result);
-                if (!Array.isArray(data)) { showToast('Geçersiz dosya formatı.'); return; }
+                if (!Array.isArray(data)) { showToast('Geçersiz dosya formatı.', { tone: 'warn' }); return; }
                 const validated = [];
                 for (const p of data) {
                     if (!p || typeof p !== 'object' || !p.id || typeof p.name !== 'string' || !p.name.trim() || !Array.isArray(p.items)) continue;
@@ -64,7 +64,7 @@ const PlaylistsView = () => {
                     }).filter(Boolean);
                     validated.push({ id: String(p.id), name: p.name.trim(), items: cleanItems });
                 }
-                if (validated.length === 0) { showToast('Yüklenecek geçerli bir liste bulunamadı.'); return; }
+                if (validated.length === 0) { showToast('Yüklenecek geçerli bir liste bulunamadı.', { tone: 'warn' }); return; }
                 const byId = new Map(playlists.map(p => [String(p.id), { ...p, items: [...(p.items || [])] }]));
                 let restoredCount = 0;
                 for (const incoming of validated) {
@@ -91,10 +91,10 @@ const PlaylistsView = () => {
                 showToast(`${validated.length} liste işlendi (${restoredCount} eklendi/birleştirildi) ✓`);
             } catch (err) {
                 console.error('Playlist import parse error', err);
-                showToast('Geçersiz dosya formatı.');
+                showToast('Geçersiz dosya formatı.', { tone: 'warn' });
             }
         };
-        reader.onerror = () => showToast('Dosya okunamadı.');
+        reader.onerror = () => showToast('Dosya okunamadı.', { tone: 'warn' });
         reader.readAsText(file);
         e.target.value = '';
     };
@@ -105,7 +105,7 @@ const PlaylistsView = () => {
             const sName = it.surahName || (it.surahNumber ? getSurahNameTR(it.surahNumber) : '');
             return `${i + 1}. ${sName} ${it.numberInSurah}. Ayet\n${it.text || ''}\n${it.transliteration || ''}\n${it.diyanet || ''}\n`;
         });
-        if (lines.length === 0) { showToast('Liste henüz yüklenmedi, lütfen önce listeyi açın.'); return; }
+        if (lines.length === 0) { showToast('Liste henüz yüklenmedi, lütfen önce listeyi açın.', { tone: 'warn' }); return; }
         const content = `${p.name}\n${'='.repeat(p.name.length)}\n\n${lines.join('\n')}`;
         const blob = new Blob(['\uFEFF', content], { type: 'text/plain;charset=utf-8' });
         const url = URL.createObjectURL(blob);
@@ -130,10 +130,7 @@ const PlaylistsView = () => {
         const wasActive = String(activePlaylist?.id) === String(p.id);
         if (String(playbackPlaylistRef.current?.id) === String(p.id)) closePlayer();
         setPlaylists(prev => prev.filter(x => String(x.id) !== String(p.id)));
-        if (wasActive) {
-            setActivePlaylist(null);
-            setViewMode('playlists_list');
-        }
+        if (wasActive) setActivePlaylist(null);
         showToast(`'${p.name}' listesi silindi.`, {
             actionLabel: 'Geri Al',
             duration: 6000,
@@ -189,7 +186,7 @@ const PlaylistsView = () => {
                 {playlists.map(p => (
                     <div
                         key={p.id}
-                        onClick={() => { setActivePlaylist(p); setViewMode('playlist_view'); }}
+                        onClick={() => openPlaylist(p)}
                         className="bg-white dark:bg-black p-4 rounded-xl shadow-sm border border-gray-200 dark:border-neutral-800 cursor-pointer hover:border-emerald-400 transition relative group"
                     >
                         <div className="absolute top-2 right-2 flex gap-1">

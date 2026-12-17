@@ -1,51 +1,90 @@
 /**
- * Pure client-side <canvas> Ayah Share Card Generator (PNG for WhatsApp / Instagram Stories).
- * Zero backend dependencies — renders crisp Arabic + Turkish meal + decorative Islamic frame.
+ * Draws a verse as a picture on a <canvas> (PNG for WhatsApp, Instagram, Durum...). Nothing leaves the device.
+ * The address of the verse is always written on the picture; a QR code can be added.
  */
+import { makeQr } from '../lib/qr.js';
+import { verseLink, withoutProtocol } from '../lib/site.js';
+
+const dark = (bgStart, bgEnd, border, accentColor, mutedColor) => ({
+    bgStart, bgEnd, border, accentColor, mutedColor,
+    cardBg: 'rgba(255,255,255,0.06)', arabicColor: '#fefce8', mealColor: '#f1f5f9', swatch: bgStart
+});
+const light = (bgStart, bgEnd, border, accentColor, mutedColor) => ({
+    bgStart, bgEnd, border, accentColor, mutedColor,
+    cardBg: 'rgba(255,255,255,0.72)', arabicColor: '#1c1917', mealColor: '#292524', swatch: bgEnd
+});
 
 export const SHARE_CARD_THEMES = Object.freeze({
-    emerald: {
-        id: 'emerald',
-        label: 'Zümrüt',
-        bgStart: '#064e3b',
-        bgEnd: '#022c22',
-        cardBg: 'rgba(255,255,255,0.06)',
-        border: '#34d399',
-        arabicColor: '#fefce8',
-        mealColor: '#ecfdf5',
-        accentColor: '#fbbf24',
-        mutedColor: '#a7f3d0'
-    },
-    parchment: {
-        id: 'parchment',
-        label: 'Krem Mushaf',
-        bgStart: '#fdf8ee',
-        bgEnd: '#f5ead6',
-        cardBg: 'rgba(255,255,255,0.72)',
-        border: '#b45309',
-        arabicColor: '#1c1917',
-        mealColor: '#292524',
-        accentColor: '#047857',
-        mutedColor: '#78716c'
-    },
-    night: {
-        id: 'night',
-        label: 'Gece',
-        bgStart: '#0f172a',
-        bgEnd: '#020617',
-        cardBg: 'rgba(255,255,255,0.05)',
-        border: '#f59e0b',
-        arabicColor: '#f8fafc',
-        mealColor: '#e2e8f0',
-        accentColor: '#fbbf24',
-        mutedColor: '#94a3b8'
-    }
+    emerald: { id: 'emerald', label: 'Zümrüt', ...dark('#064e3b', '#022c22', '#34d399', '#fbbf24', '#a7f3d0') },
+    parchment: { id: 'parchment', label: 'Krem Mushaf', ...light('#fdf8ee', '#f5ead6', '#b45309', '#047857', '#6f665f') },
+    night: { id: 'night', label: 'Gece', ...dark('#0f172a', '#020617', '#f59e0b', '#fbbf24', '#a3b1c6') },
+    plain: { id: 'plain', label: 'Sade Beyaz', ...light('#ffffff', '#f8fafc', '#94a3b8', '#0f766e', '#64748b') },
+    ocean: { id: 'ocean', label: 'Çini Mavisi', ...dark('#0c4a6e', '#082f49', '#38bdf8', '#fde68a', '#bae6fd') },
+    plum: { id: 'plum', label: 'Mürdüm', ...dark('#4a1d4f', '#2b0f30', '#e879f9', '#fcd34d', '#f5d0fe') },
+    rose: { id: 'rose', label: 'Gül Kurusu', ...light('#fff5f5', '#fbe0e0', '#be5a6c', '#9f1239', '#7f5b62') },
+    clay: { id: 'clay', label: 'Kiremit', ...dark('#7c2d12', '#431407', '#fdba74', '#fde68a', '#fed7aa') }
 });
 
 export const SHARE_CARD_FORMATS = Object.freeze({
-    square: { id: 'square', label: 'Kare (1:1)', width: 1080, height: 1080 },
-    story:  { id: 'story',  label: 'Durum / Story (9:16)', width: 1080, height: 1920 }
+    square: { id: 'square', label: 'Kare', hint: '1:1', width: 1080, height: 1080 },
+    portrait: { id: 'portrait', label: 'Dikey', hint: '4:5', width: 1080, height: 1350 },
+    story: { id: 'story', label: 'Durum', hint: '9:16', width: 1080, height: 1920 },
+    wide: { id: 'wide', label: 'Yatay', hint: '16:9', width: 1600, height: 900 }
 });
+
+export const SHARE_CARD_PATTERNS = Object.freeze({
+    none: { id: 'none', label: 'Desensiz' },
+    stars: { id: 'stars', label: 'Yıldız' },
+    lattice: { id: 'lattice', label: 'Kafes' },
+    scales: { id: 'scales', label: 'Pul' }
+});
+
+export const SHARE_CARD_FRAMES = Object.freeze({
+    double: { id: 'double', label: 'Çift çerçeve' },
+    thin: { id: 'thin', label: 'İnce çerçeve' },
+    none: { id: 'none', label: 'Çerçevesiz' }
+});
+
+export const SHARE_CARD_TEXT_SIZES = Object.freeze({
+    small: { id: 'small', label: 'Küçük', scale: 0.84 },
+    normal: { id: 'normal', label: 'Normal', scale: 1 },
+    large: { id: 'large', label: 'Büyük', scale: 1.22 }
+});
+
+export const MAX_SHARE_NOTE_LENGTH = 140;
+
+export const DEFAULT_SHARE_OPTIONS = Object.freeze({
+    themeId: 'emerald',
+    formatId: 'square',
+    patternId: 'none',
+    frameId: 'double',
+    sizeId: 'normal',
+    align: 'center',
+    showArabic: true,
+    showTransliteration: false,
+    showMeal: true,
+    showQr: true
+});
+
+/** Remembered choices from an older (or damaged) version never break the card. */
+export function cleanShareOptions(raw) {
+    const o = { ...DEFAULT_SHARE_OPTIONS, ...(raw && typeof raw === 'object' ? raw : {}) };
+    const pick = (value, table, fallback) => (Object.hasOwn(table, value) ? value : fallback);
+    const out = {
+        themeId: pick(o.themeId, SHARE_CARD_THEMES, 'emerald'),
+        formatId: pick(o.formatId, SHARE_CARD_FORMATS, 'square'),
+        patternId: pick(o.patternId, SHARE_CARD_PATTERNS, 'none'),
+        frameId: pick(o.frameId, SHARE_CARD_FRAMES, 'double'),
+        sizeId: pick(o.sizeId, SHARE_CARD_TEXT_SIZES, 'normal'),
+        align: o.align === 'left' ? 'left' : 'center',
+        showArabic: o.showArabic !== false,
+        showTransliteration: o.showTransliteration === true,
+        showMeal: o.showMeal !== false,
+        showQr: o.showQr !== false
+    };
+    if (!out.showArabic && !out.showTransliteration && !out.showMeal) out.showMeal = true;
+    return out;
+}
 
 /**
  * Pure word-wrapping helper (unit-testable without real CanvasRenderingContext2D).
@@ -100,160 +139,281 @@ function drawRoundedRect(ctx, x, y, w, h, r) {
     ctx.closePath();
 }
 
-export function renderAyahShareCanvas(canvas, {
-    arabic = '',
-    meal = '',
-    mealAuthor = 'Diyanet Vakfı Meali',
-    surahName = '',
-    ayahNumber = 1,
-    themeId = 'emerald',
-    formatId = 'square'
-}) {
-    if (!canvas) return;
-    const theme = SHARE_CARD_THEMES[themeId] || SHARE_CARD_THEMES.emerald;
-    const fmt = SHARE_CARD_FORMATS[formatId] || SHARE_CARD_FORMATS.square;
-    const { width, height } = fmt;
+/** Repeating ornaments, drawn with plain geometry in the colour of the frame. */
+function drawPattern(ctx, patternId, width, height, color) {
+    if (patternId === 'none') return;
+    ctx.save();
+    ctx.globalAlpha = 0.13;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    if (patternId === 'stars') {
+        const tile = 150;
+        const r = 52;
+        for (let y = tile / 2; y < height + tile; y += tile) {
+            for (let x = tile / 2; x < width + tile; x += tile) {
+                for (const turn of [0, Math.PI / 4]) { // two squares make the eight-pointed star
+                    for (let k = 0; k <= 4; k++) {
+                        const angle = turn + (k * Math.PI) / 2;
+                        const px = x + r * Math.cos(angle);
+                        const py = y + r * Math.sin(angle);
+                        if (k === 0) ctx.moveTo(px, py);
+                        else ctx.lineTo(px, py);
+                    }
+                }
+                ctx.moveTo(x + r, y);
+                ctx.lineTo(x + tile - r, y);
+                ctx.moveTo(x, y + r);
+                ctx.lineTo(x, y + tile - r);
+            }
+        }
+    } else if (patternId === 'lattice') {
+        const step = 110;
+        for (let d = -height; d < width + height; d += step) {
+            ctx.moveTo(d, 0);
+            ctx.lineTo(d + height, height);
+            ctx.moveTo(d + 14, 0);
+            ctx.lineTo(d + 14 + height, height);
+            ctx.moveTo(d, 0);
+            ctx.lineTo(d - height, height);
+            ctx.moveTo(d + 14, 0);
+            ctx.lineTo(d + 14 - height, height);
+        }
+    } else {
+        const r = 60;
+        for (let row = 0; row * r < height + r * 2; row++) {
+            for (let x = row % 2 ? 0 : r; x < width + r * 2; x += r * 2) {
+                for (const ring of [r, r * 0.66, r * 0.33]) {
+                    ctx.moveTo(x - ring, row * r);
+                    ctx.arc(x, row * r, ring, Math.PI, 0);
+                }
+            }
+        }
+    }
+    ctx.stroke();
+    ctx.restore();
+}
 
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    // 1. Background gradient
-    const grad = ctx.createLinearGradient(0, 0, width, height);
-    grad.addColorStop(0, theme.bgStart);
-    grad.addColorStop(1, theme.bgEnd);
-    ctx.fillStyle = grad;
+function drawBackground(ctx, theme, width, height, { photo, patternId }) {
+    const gradient = ctx.createLinearGradient(0, 0, width, height);
+    gradient.addColorStop(0, theme.bgStart);
+    gradient.addColorStop(1, theme.bgEnd);
+    const photoW = Number(photo?.width) || 0;
+    const photoH = Number(photo?.height) || 0;
+    if (photoW > 0 && photoH > 0) {
+        const scale = Math.max(width / photoW, height / photoH);
+        ctx.drawImage(photo, (width - photoW * scale) / 2, (height - photoH * scale) / 2, photoW * scale, photoH * scale);
+        ctx.globalAlpha = 0.5; // the theme colour over the photo keeps every text readable
+    }
+    ctx.fillStyle = gradient;
     ctx.fillRect(0, 0, width, height);
+    ctx.globalAlpha = 1;
+    drawPattern(ctx, patternId, width, height, theme.border);
+}
 
-    // 2. Subtle geometric corner ornaments & inner frame
-    const pad = 54;
+function drawFrame(ctx, theme, width, height, pad, frameId, hasPhoto) {
     drawRoundedRect(ctx, pad, pad, width - pad * 2, height - pad * 2, 36);
+    if (hasPhoto) {
+        ctx.fillStyle = theme.bgEnd;
+        ctx.globalAlpha = 0.58;
+        ctx.fill();
+        ctx.globalAlpha = 1;
+    }
     ctx.fillStyle = theme.cardBg;
     ctx.fill();
-    ctx.lineWidth = 3;
+    if (frameId === 'none') return;
     ctx.strokeStyle = theme.border;
+    ctx.lineWidth = frameId === 'double' ? 3 : 1.5;
     ctx.stroke();
-
-    // Inner thin hairline frame
+    if (frameId !== 'double') return;
     drawRoundedRect(ctx, pad + 14, pad + 14, width - (pad + 14) * 2, height - (pad + 14) * 2, 26);
     ctx.lineWidth = 1;
     ctx.globalAlpha = 0.4;
-    ctx.strokeStyle = theme.border;
     ctx.stroke();
     ctx.globalAlpha = 1;
+}
 
-    const textMaxWidth = width - 200;
-    const centerX = width / 2;
-    const isStory = formatId === 'story';
-
-    // 3. Top Header Badge
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillStyle = theme.accentColor;
-    ctx.font = '600 28px Inter, system-ui, sans-serif';
-    ctx.fillText(`✦  ${surahName.toLocaleUpperCase('tr')} SURESİ · ${ayahNumber}. AYET  ✦`, centerX, pad + (isStory ? 130 : 88));
-
-    // 4. Adaptive font sizes & iterative layout fitting (guarantees ZERO header/footer overlap even on Bakara 282!)
-    const cleanArabic = String(arabic || '').replace(/^\uFEFF/, '').trim();
-    const cleanMeal = String(meal || '').replace(/\[\d+\]|\(\d+\)/g, '').replace(/\s+/g, ' ').trim();
-    const totalLen = cleanArabic.length + cleanMeal.length;
-
-    const baseArabicSize = totalLen > 420 ? 40 : totalLen > 240 ? 48 : 58;
-    const baseMealSize   = totalLen > 420 ? 28 : totalLen > 240 ? 32 : 38;
-    const usableTop = pad + (isStory ? 210 : 148);
-    const usableBottom = height - pad - (isStory ? 195 : 128);
-    const usableHeight = Math.max(200, usableBottom - usableTop);
-
-    let arabicFontSize = baseArabicSize;
-    let mealFontSize = baseMealSize;
-    let arabicLineH = Math.round(arabicFontSize * 1.6);
-    let mealLineH = Math.round(mealFontSize * 1.48);
-    let dividerSpace = 60;
-    let arabicLines = [];
-    let mealLines = [];
-
-    const scales = [1.0, 0.9, 0.82, 0.74, 0.66, 0.58];
-    for (let sIdx = 0; sIdx < scales.length; sIdx++) {
-        const scale = scales[sIdx];
-        arabicFontSize = Math.max(24, Math.round(baseArabicSize * scale));
-        mealFontSize = Math.max(18, Math.round(baseMealSize * scale));
-        arabicLineH = Math.round(arabicFontSize * 1.55);
-        mealLineH = Math.round(mealFontSize * 1.44);
-        dividerSpace = Math.max(36, Math.round(62 * scale));
-
-        const maxTotalBodyH = usableHeight - dividerSpace;
-        const maxArabicLines = Math.max(2, Math.floor((maxTotalBodyH * 0.48) / arabicLineH));
-        const maxMealLines = Math.max(2, Math.floor((maxTotalBodyH * 0.52) / mealLineH));
-
-        ctx.font = `${arabicFontSize}px "Amiri", "Traditional Arabic", serif`;
-        const fullAr = wrapTextLines(cleanArabic, textMaxWidth, (t) => ctx.measureText(t).width, 60);
-        ctx.font = `500 ${mealFontSize}px Inter, system-ui, sans-serif`;
-        const fullMeal = cleanMeal
-            ? wrapTextLines(`“${cleanMeal}”`, textMaxWidth, (t) => ctx.measureText(t).width, 60)
-            : [];
-
-        const neededH = fullAr.length * arabicLineH + dividerSpace + fullMeal.length * mealLineH;
-        if (neededH <= usableHeight) {
-            arabicLines = fullAr;
-            mealLines = fullMeal;
-            break;
-        }
-        if (sIdx === scales.length - 1) {
-            // Final scale: hard-cap line budgets so content strictly never overflows usableHeight
-            ctx.font = `${arabicFontSize}px "Amiri", "Traditional Arabic", serif`;
-            arabicLines = wrapTextLines(cleanArabic, textMaxWidth, (t) => ctx.measureText(t).width, maxArabicLines);
-            const remainingH = Math.max(mealLineH * 2, usableHeight - dividerSpace - arabicLines.length * arabicLineH);
-            const finalMealMax = Math.max(2, Math.floor(remainingH / mealLineH));
-            ctx.font = `500 ${mealFontSize}px Inter, system-ui, sans-serif`;
-            mealLines = cleanMeal
-                ? wrapTextLines(`“${cleanMeal}”`, textMaxWidth, (t) => ctx.measureText(t).width, finalMealMax)
-                : [];
-        }
-    }
-
-    const contentHeight = arabicLines.length * arabicLineH + dividerSpace + mealLines.length * mealLineH;
-    let y = usableTop + Math.max(0, (usableHeight - contentHeight) / 2) + arabicLineH / 2;
-
-    // 5. Render Arabic text (RTL)
-    ctx.direction = 'rtl';
-    ctx.fillStyle = theme.arabicColor;
-    ctx.font = `${arabicFontSize}px "Amiri", "Traditional Arabic", serif`;
-    for (const line of arabicLines) {
-        ctx.fillText(line, centerX, y);
-        y += arabicLineH;
-    }
-
-    // 6. Ornamental Divider
+/** The address (always) and the QR code (when wanted) at the bottom. */
+function drawFooter(ctx, theme, { link, credit, showQr, centerX, baseY, qrSize, zoom }) {
     ctx.direction = 'ltr';
-    const divY = y - arabicLineH / 2 + dividerSpace / 2;
-    ctx.strokeStyle = theme.border;
-    ctx.globalAlpha = 0.5;
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(centerX - 160, divY);
-    ctx.lineTo(centerX - 24, divY);
-    ctx.moveTo(centerX + 24, divY);
-    ctx.lineTo(centerX + 160, divY);
-    ctx.stroke();
-    ctx.globalAlpha = 1;
-    ctx.fillStyle = theme.accentColor;
-    ctx.font = '24px serif';
-    ctx.fillText('❖', centerX, divY);
-
-    // 7. Render Turkish Meal
-    y = divY + dividerSpace / 2 + mealLineH / 2;
-    ctx.fillStyle = theme.mealColor;
-    ctx.font = `500 ${mealFontSize}px Inter, system-ui, sans-serif`;
-    for (const line of mealLines) {
-        ctx.fillText(line, centerX, y);
-        y += mealLineH;
+    const address = withoutProtocol(link);
+    const addressFont = `700 ${Math.round(27 * zoom)}px Inter, system-ui, sans-serif`;
+    const creditFont = `500 ${Math.round(21 * zoom)}px Inter, system-ui, sans-serif`;
+    if (!showQr) {
+        ctx.textAlign = 'center';
+        ctx.fillStyle = theme.mutedColor;
+        ctx.font = creditFont;
+        ctx.fillText(credit, centerX, baseY - 42 * zoom);
+        ctx.fillStyle = theme.accentColor;
+        ctx.font = addressFont;
+        ctx.fillText(address, centerX, baseY - 4);
+        return;
     }
-
-    // 8. Footer
+    const cells = makeQr(link);
+    const quiet = 3;
+    const cell = Math.floor(qrSize / (cells.length + quiet * 2));
+    const box = cell * (cells.length + quiet * 2);
+    ctx.font = addressFont;
+    const addressWidth = ctx.measureText(address).width;
+    ctx.font = creditFont;
+    const textWidth = Math.max(addressWidth, ctx.measureText(credit).width);
+    const left = Math.round(centerX - (box + 26 + textWidth) / 2);
+    const top = Math.round(baseY + 14 - box);
+    drawRoundedRect(ctx, left, top, box, box, 12);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    ctx.fillStyle = '#111827'; // always dark on white, so every phone can read it
+    cells.forEach((row, r) => row.forEach((isDark, c) => {
+        if (isDark) ctx.fillRect(left + (c + quiet) * cell, top + (r + quiet) * cell, cell, cell);
+    }));
+    ctx.textAlign = 'left';
     ctx.fillStyle = theme.mutedColor;
-    ctx.font = '500 22px Inter, system-ui, sans-serif';
-    ctx.fillText(`${mealAuthor}  •  Kuran Talebesi`, centerX, height - pad - (isStory ? 105 : 70));
+    ctx.font = creditFont;
+    ctx.fillText(credit, left + box + 26, top + box / 2 - 20 * zoom);
+    ctx.fillStyle = theme.accentColor;
+    ctx.font = addressFont;
+    ctx.fillText(address, left + box + 26, top + box / 2 + 18 * zoom);
+    ctx.textAlign = 'center';
+}
+
+const SCALES = [1, 0.92, 0.84, 0.76, 0.69, 0.62, 0.56, 0.5];
+
+/** Finds the biggest text size at which everything fits; only as a last resort the texts are shortened. */
+function layoutBlocks(ctx, blocks, maxWidth, usableHeight) {
+    const wrapAt = (block, scale, maxLines) => {
+        const size = Math.max(block.minSize, Math.round(block.size * scale));
+        ctx.font = block.font(size);
+        return {
+            ...block,
+            fontSize: size,
+            lineHeight: Math.round(size * block.lineFactor),
+            lines: wrapTextLines(block.text, maxWidth, (t) => ctx.measureText(t).width, maxLines)
+        };
+    };
+    const gapsAt = (scale) => blocks.slice(1).map((_, i) => Math.round((blocks[i].kind === 'arabic' ? 64 : 34) * Math.max(scale, 0.6)));
+    const heightOf = (laid, gaps) => laid.reduce((sum, b) => sum + b.lines.length * b.lineHeight, 0) + gaps.reduce((a, b) => a + b, 0);
+
+    for (const scale of SCALES) {
+        const laid = blocks.map(b => wrapAt(b, scale, 400));
+        const gaps = gapsAt(scale);
+        const height = heightOf(laid, gaps);
+        if (height <= usableHeight) return { laid, gaps, height, shortened: false };
+    }
+    const scale = SCALES[SCALES.length - 1];
+    const gaps = gapsAt(scale);
+    const full = blocks.map(b => wrapAt(b, scale, 400));
+    const textHeight = heightOf(full, []);
+    const room = usableHeight - gaps.reduce((a, b) => a + b, 0);
+    const laid = full.map((b, i) => {
+        const share = (b.lines.length * b.lineHeight * room) / textHeight;
+        return wrapAt(blocks[i], scale, Math.max(1, Math.floor(share / b.lineHeight)));
+    });
+    return { laid, gaps, height: heightOf(laid, gaps), shortened: true };
+}
+
+/** Draws the card. Returns { shortened: true } when the verse is too long for this picture size. */
+export function renderAyahShareCanvas(canvas, {
+    arabic = '',
+    transliteration = '',
+    meal = '',
+    mealAuthor = 'Diyanet Vakfı Meali',
+    surahName = '',
+    surahNumber = 1,
+    ayahNumber = 1,
+    note = '',
+    photo = null,
+    arabicFont = "'Amiri', serif",
+    ...rawOptions
+}) {
+    const ctx = canvas?.getContext('2d');
+    if (!ctx) return { shortened: false };
+    const options = cleanShareOptions(rawOptions);
+    const theme = SHARE_CARD_THEMES[options.themeId];
+    const { width, height } = SHARE_CARD_FORMATS[options.formatId];
+    canvas.width = width;
+    canvas.height = height;
+
+    const pad = 54;
+    const centerX = width / 2;
+    const isTall = height > 1500;
+    const zoom = isTall ? 1.3 : 1; // header and footer of the tall picture
+    ctx.textBaseline = 'middle';
+    ctx.textAlign = 'center';
+    ctx.direction = 'ltr';
+    drawBackground(ctx, theme, width, height, { photo, patternId: options.patternId });
+    drawFrame(ctx, theme, width, height, pad, options.frameId, !!photo);
+
+    ctx.fillStyle = theme.accentColor;
+    ctx.font = `600 ${Math.round(28 * zoom)}px Inter, system-ui, sans-serif`;
+    ctx.fillText(`✦  ${surahName.toLocaleUpperCase('tr')} SURESİ · ${ayahNumber}. AYET  ✦`, centerX, pad + (isTall ? 130 : 82));
+
+    const tidy = (text) => String(text || '').replace(/^\uFEFF/, '').replace(/\s+/g, ' ').trim();
+    const arabicText = options.showArabic ? tidy(arabic) : '';
+    const translitText = options.showTransliteration ? tidy(transliteration) : '';
+    const mealText = options.showMeal ? tidy(String(meal || '').replace(/\[\d+\]|\(\d+\)/g, '')) : '';
+    const noteText = tidy(note).slice(0, MAX_SHARE_NOTE_LENGTH);
+
+    const length = arabicText.length + translitText.length + mealText.length;
+    const base = (length > 420 ? 0.72 : length > 240 ? 0.84 : length > 110 ? 1 : 1.25) * SHARE_CARD_TEXT_SIZES[options.sizeId].scale * (isTall ? 1.25 : 1);
+    const latin = (weight, style = '') => (size) => `${style}${weight} ${size}px Inter, system-ui, sans-serif`;
+    const blocks = [
+        arabicText && { kind: 'arabic', text: arabicText, size: 58 * base, minSize: 24, lineFactor: 1.6, color: theme.arabicColor, font: (size) => `${size}px ${arabicFont}` },
+        translitText && { kind: 'transliteration', text: translitText, size: 32 * base, minSize: 17, lineFactor: 1.46, color: theme.mutedColor, font: latin(500, 'italic ') },
+        mealText && { kind: 'meal', text: `“${mealText}”`, size: 38 * base, minSize: 18, lineFactor: 1.46, color: theme.mealColor, font: latin(500) },
+        noteText && { kind: 'note', text: noteText, size: 27 * base, minSize: 17, lineFactor: 1.45, color: theme.accentColor, font: latin(600) }
+    ].filter(Boolean);
+
+    const qrSize = isTall ? 210 : 150;
+    const footerBase = height - pad - (isTall ? 84 : 52);
+    const usableTop = pad + (isTall ? 210 : 136);
+    const usableBottom = footerBase - (options.showQr ? qrSize + 12 : 92);
+    const textWidth = width - (width > 1200 ? 320 : 200);
+    const { laid, gaps, height: contentHeight, shortened } = layoutBlocks(ctx, blocks, textWidth, usableBottom - usableTop);
+
+    let y = usableTop + Math.max(0, (usableBottom - usableTop - contentHeight) / 2);
+    laid.forEach((block, i) => {
+        const isArabic = block.kind === 'arabic';
+        ctx.direction = isArabic ? 'rtl' : 'ltr';
+        ctx.textAlign = isArabic || options.align === 'center' ? 'center' : 'left';
+        const x = ctx.textAlign === 'center' ? centerX : (width - textWidth) / 2;
+        ctx.fillStyle = block.color;
+        ctx.font = block.font(block.fontSize);
+        block.lines.forEach((line) => {
+            ctx.fillText(line, x, y + block.lineHeight / 2);
+            y += block.lineHeight;
+        });
+        if (i >= gaps.length) return;
+        if (isArabic) {
+            const lineY = y + gaps[i] / 2;
+            ctx.strokeStyle = theme.border;
+            ctx.globalAlpha = 0.5;
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.moveTo(centerX - 160, lineY);
+            ctx.lineTo(centerX - 24, lineY);
+            ctx.moveTo(centerX + 24, lineY);
+            ctx.lineTo(centerX + 160, lineY);
+            ctx.stroke();
+            ctx.globalAlpha = 1;
+            ctx.direction = 'ltr';
+            ctx.textAlign = 'center';
+            ctx.fillStyle = theme.accentColor;
+            ctx.font = '24px serif';
+            ctx.fillText('❖', centerX, lineY);
+        }
+        y += gaps[i];
+    });
+
+    drawFooter(ctx, theme, {
+        link: verseLink(surahNumber, ayahNumber),
+        credit: mealText ? `${mealAuthor} • Kuran Talebesi` : 'Kuran Talebesi',
+        showQr: options.showQr,
+        centerX,
+        baseY: footerBase,
+        qrSize,
+        zoom
+    });
+    return { shortened };
 }
 
 export function canvasToPngBlob(canvas) {

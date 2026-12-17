@@ -1,5 +1,48 @@
-import React, { useRef } from 'react';
+import React, { useRef, useState } from 'react';
+import { errorReportsEnabled, setErrorReportsEnabled } from '../../lib/errorReport.js';
+import { RECITERS } from '../constants.js';
 import { useModalBackHandler } from '../useModalBackHandler.js';
+
+const SourceLink = ({ href, children }) => (
+    <a href={href} target="_blank" rel="noopener noreferrer" className="font-semibold text-emerald-700 dark:text-emerald-400 underline underline-offset-2">{children}</a>
+);
+
+const SourcesSection = () => (
+    <section data-testid="sources-section">
+        <h3 className="font-bold text-emerald-700 dark:text-emerald-400 mb-2 flex items-center gap-2"><i className="fa-solid fa-book text-xs"></i> Kaynaklar</h3>
+        <ul className="space-y-2 pl-2">
+            <li><span className="font-semibold">Arapça metin:</span> <SourceLink href="https://tanzil.net">Tanzil Project</SourceLink> (Copyright © 2007-2026 Tanzil Project, <SourceLink href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</SourceLink>). Metin aynen kullanılır, değiştirilmez. Tecvid renkleri ve dağıtım: <SourceLink href="https://alquran.cloud">AlQuran Cloud / Islamic Network</SourceLink>.</li>
+            <li><span className="font-semibold">Mealler:</span> Türkiye Diyanet Vakfı, Elmalılı M. Hamdi Yazır, Süleyman Ateş, Yaşar Nuri Öztürk, Suat Yıldırım, Edip Yüksel. Her meal çevirmeninin eseridir.</li>
+            <li><span className="font-semibold">Tefsir:</span> Diyanet İşleri Başkanlığı, <em>Kur'an Yolu</em> (Hayreddin Karaman, Mustafa Çağrıcı, İbrahim Kâfi Dönmez, Sadrettin Gümüş).</li>
+            <li><span className="font-semibold">Ses kayıtları ve kelime zamanları:</span> <SourceLink href="https://quran.com">Quran.com / Quran Foundation</SourceLink>, <SourceLink href="https://quranicaudio.com">QuranicAudio</SourceLink>. Okuyanlar: {RECITERS.map(r => r.name).join(', ')}.</li>
+            <li><span className="font-semibold">Kelime manaları:</span> <SourceLink href="https://qul.tarteel.ai">QUL, Tarteel</SourceLink> ve Quran.com.</li>
+            <li><span className="font-semibold">Yazı tipleri ve simgeler:</span> Amiri, Scheherazade New, Noto Naskh Arabic, Inter (SIL OFL 1.1) ve Font Awesome Free (CC BY 4.0).</li>
+        </ul>
+    </section>
+);
+
+const PrivacySection = () => {
+    const [reports, setReports] = useState(errorReportsEnabled);
+    return (
+        <section data-testid="privacy-section">
+            <h3 className="font-bold text-emerald-700 dark:text-emerald-400 mb-2 flex items-center gap-2"><i className="fa-solid fa-shield-halved text-xs"></i> Gizlilik</h3>
+            <ul className="space-y-2 pl-2">
+                <li>Notlarınız, listeleriniz, hatminiz ve aramalarınız yalnızca bu cihazda durur. Üyelik ve takip yoktur. Ses dinlerken kayıt doğrudan Quran.com sunucularından gelir.</li>
+                <li>
+                    <label className="flex items-start gap-2.5 cursor-pointer">
+                        <input
+                            type="checkbox"
+                            checked={reports}
+                            onChange={(e) => { setErrorReportsEnabled(e.target.checked); setReports(e.target.checked); }}
+                            className="mt-0.5 w-4 h-4 accent-emerald-600 shrink-0"
+                        />
+                        <span>Uygulama hata verirse hatanın teknik bilgisi (hata yazısı, sürüm, tarayıcı türü) bize iletilsin. Notlarınız, aramalarınız ve hangi ayeti okuduğunuz gönderilmez.</span>
+                    </label>
+                </li>
+            </ul>
+        </section>
+    );
+};
 
 const HelpModal = ({ isOpen, onClose }) => {
     const dialogRef = useRef(null);
@@ -53,9 +96,13 @@ const HelpModal = ({ isOpen, onClose }) => {
                         <ul className="space-y-2 pl-2">
                             <li>Ayetleri kişisel listelerinize ekleyebilir, liste içinde arama yapabilir, <em>Baştan Dinle</em> ile sırayla dinleyebilir, yeniden adlandırabilir, ayet sırasını ↑/↓ ile düzenleyebilir ve yanlışlıkla silinen listeyi <em>Geri Al</em> ile kurtarabilirsiniz.</li>
                             <li>Kart üzerindeki yer imi düğmesiyle <em>Son Okunan</em> dışında 3 renkli ayraç (<strong>Hatim / Ezber / Ders</strong>) atayabilir; oynatıcıdaki kaynak rozetine dokunarak aktif kuyruğu görüp istediğiniz ayete atlayabilirsiniz.</li>
+                            <li><span className="font-semibold">Ayet Kartı:</span> Paylaş düğmesiyle ayeti resim yapın: tema, desen, boyut, kendi fotoğrafınız ve kısa notunuz. Kartta her zaman ayetin adresi yazar; <em>Tıklanır Bağlantı</em> sohbette dokununca ayeti açan bir önizleme gönderir.</li>
                             <li>Ayet kartlarındaki not simgesiyle notlar ekleyebilir, Notlarım sekmesinde <code>#etiket</code>, 6 meal, okunuş ve harekesiz Arapça ile anında arama yapabilirsiniz.</li>
                         </ul>
                     </section>
+
+                    <SourcesSection />
+                    <PrivacySection />
                 </div>
             </div>
         </div>

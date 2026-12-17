@@ -9,6 +9,27 @@
  * using a singleton promise guard (never deletes source key unless IDB write succeeds!).
  */
 import localforage from 'localforage';
+import { withTimeout } from './net.js';
+
+// Some browsers (notably iOS Safari) can leave an IndexedDB request hanging. Reads give up after this long.
+const READ_TIMEOUT_MS = 6000;
+
+const isQuotaError = (err) => {
+    const text = `${err?.name || ''} ${err?.message || ''} ${err?.inner?.name || ''}`;
+    return /quota|disk|full/i.test(text) || err?.code === 22;
+};
+
+/** Thrown when the device really could not keep the data. Callers must tell the user. */
+export class StorageWriteError extends Error {
+    constructor(cause) {
+        super(isQuotaError(cause)
+            ? 'Cihazda yeterli depolama alanı yok.'
+            : 'Veri cihaza kaydedilemedi.');
+        this.name = 'StorageWriteError';
+        this.isQuota = isQuotaError(cause);
+        this.cause = cause;
+    }
+}
 
 export const prefs = {
     get(key, fallback = null) {
@@ -96,8 +117,12 @@ export const notes = {
 const PLAYLISTS_KEY = 'all';
 export const playlists = {
     async getAll() {
+        return (await playlists.getStored()) || [];
+    },
+    /** null = there is no record at all (first run, or the browser wiped its storage); [] = all lists were deleted */
+    async getStored() {
         const v = await playlistsStore.getItem(PLAYLISTS_KEY);
-        return Array.isArray(v) ? v : [];
+        return Array.isArray(v) ? v : null;
     },
     async setAll(list) {
         return await playlistsStore.setItem(PLAYLISTS_KEY, list);
@@ -107,7 +132,7 @@ export const playlists = {
 export const bigCache = {
     async get(key) {
         try {
-            return await bigCacheStore.getItem(key);
+            return await withTimeout(bigCacheStore.getItem(key), READ_TIMEOUT_MS, null);
         } catch {
             return null;
         }
@@ -119,6 +144,18 @@ export const bigCache = {
             console.warn('[bigCache] set failed', key, e);
             return null;
         }
+    },
+    // For data the user was promised (offline packages): a failed write must never look like success
+    async setStrict(key, value) {
+        try {
+            return await bigCacheStore.setItem(key, value);
+        } catch (e) {
+            throw new StorageWriteError(e);
+        }
+    },
+    // Like keys(), but an unreadable database is an error and not "nothing is stored"
+    async keysStrict() {
+        return await withTimeout(bigCacheStore.keys(), READ_TIMEOUT_MS);
     },
     async remove(key) {
         try {

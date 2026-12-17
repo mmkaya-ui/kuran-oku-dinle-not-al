@@ -1,6 +1,8 @@
 import http from 'node:http';
 import { test, expect } from '@playwright/test';
-import { AYAH_COUNTS, SURAH_NAMES_TR } from '../../src/lib/surahParser.js';
+import { NO_OWN_TEXT, OWN_TEXT_FILES } from './helpers/mockApi.js';
+import { AYAH_COUNTS, SURAH_NAMES_TR, getGlobalAyahID } from '../../src/lib/surahParser.js';
+import { pageOfGlobalAyah } from '../../src/quran/mushafPages.js';
 
 // Compact valid 25-second silent WAV (PCM 8kHz 8-bit mono) so mid-surah seeks (e.g., Alak 11 at 10s) land cleanly in Chromium & WebKit
 function createSilentWavBuffer(durationSec = 25) {
@@ -49,7 +51,7 @@ function buildSurahAyahs(surahNum) {
             number: globalNum,
             numberInSurah: numInSurah,
             juz: surahNum >= 78 ? 30 : 1,
-            page: surahNum === 114 ? 604 : (surahNum === 113 ? 603 : (surahNum === 96 ? 597 : 1)),
+            page: pageOfGlobalAyah(getGlobalAyahID(surahNum, idx + 1)),
             text: isAudio ? '' : `${prefix} Sure ${surahNum} Ayet ${numInSurah}`,
             audio: isAudio ? `https://verses.quran.com/Alafasy/mp3/${String(surahNum).padStart(3, '0')}${String(numInSurah).padStart(3, '0')}.mp3` : undefined
         };
@@ -79,17 +81,6 @@ function buildSurahAyahs(surahNum) {
     return { editions, meta };
 }
 
-function buildMetaPayload() {
-    const pages = Array.from({ length: 604 }, (_, idx) => {
-        const p = idx + 1;
-        if (p === 604) return { surah: 114, ayah: 1 };
-        if (p === 603) return { surah: 113, ayah: 1 };
-        if (p === 597) return { surah: 96, ayah: 1 };
-        return { surah: 1, ayah: 1 };
-    });
-    return { code: 200, status: 'OK', data: { pages: { count: 604, references: pages } } };
-}
-
 function buildCompactBulkQuranPayload(edition) {
     // Lightweight 114-surah payload for fast E2E offline bulk download testing
     const surahs = SURAH_NAMES_TR.map((name, idx) => {
@@ -115,23 +106,48 @@ function buildCompactBulkQuranPayload(edition) {
     return { code: 200, status: 'OK', data: { surahs } };
 }
 
+// Every one of the 6236 verses: the offline package refuses an answer with missing verses
+function buildFullBulkQuranPayload(edition) {
+    let globalNum = 0;
+    const surahs = SURAH_NAMES_TR.map((name, idx) => ({
+        number: idx + 1,
+        name,
+        englishName: name,
+        revelationType: idx < 5 ? 'Medinan' : 'Meccan',
+        ayahs: Array.from({ length: AYAH_COUNTS[idx] }, (_, i) => ({
+            number: ++globalNum,
+            numberInSurah: i + 1,
+            juz: idx + 1 >= 78 ? 30 : 1,
+            page: idx + 1 === 36 ? 440 : 1,
+            text: edition === 'quran-simple' ? 'بِسْمِ اللَّهِ' : `${edition} Sure ${idx + 1} sabır ve şükür ayeti insan`
+        }))
+    }));
+    return { code: 200, status: 'OK', data: { surahs } };
+}
+
+async function mockFullBulkDownload(page) {
+    await page.route(/\/v1\/quran\/[^/?]+$/, async (route) => {
+        const edition = route.request().url().split('/').pop();
+        await route.fulfill({
+            status: 200,
+            headers: { 'Access-Control-Allow-Origin': '*' },
+            contentType: 'application/json',
+            body: JSON.stringify(buildFullBulkQuranPayload(edition))
+        });
+    });
+}
+
 async function setupMockRoutes(page) {
-    const state = { faRequested: false };
+    const state = { foreignFontRequests: [] };
     const surahList = buildAllSurahsList();
-    const metaPayload = buildMetaPayload();
     const cors = { 'Access-Control-Allow-Origin': '*' };
 
-    await page.route('https://cdnjs.cloudflare.com/**', async (route) => {
-        if (route.request().url().includes('font-awesome')) state.faRequested = true;
-        await route.fulfill({ status: 200, headers: cors, contentType: 'text/css', body: '/* mocked font-awesome */' });
-    });
-
-    await page.route('https://fonts.gstatic.com/**', async (route) => {
-        await route.fulfill({ status: 200, headers: cors, contentType: 'font/woff2', body: Buffer.alloc(0) });
-    });
-
-    await page.route('https://fonts.googleapis.com/**', async (route) => {
-        await route.fulfill({ status: 200, headers: cors, contentType: 'text/css', body: '/* mocked google font */' });
+    // The texts come from the fake API below, whether or not this build contains our own copy
+    await page.route(OWN_TEXT_FILES, (route) => route.fulfill(NO_OWN_TEXT));
+    // Fonts and icons belong to our own site: nothing may be asked from other servers for them
+    await page.route(/cdnjs\.cloudflare\.com|fonts\.(gstatic|googleapis)\.com/, (route) => {
+        state.foreignFontRequests.push(route.request().url());
+        return route.abort();
     });
 
     await page.route('https://api.quran.com/api/v4/verses/by_chapter/**', async (route) => {
@@ -160,10 +176,6 @@ async function setupMockRoutes(page) {
         const url = route.request().url();
         if (url.endsWith('/v1/surah')) {
             await route.fulfill({ status: 200, headers: cors, contentType: 'application/json', body: JSON.stringify({ code: 200, data: surahList }) });
-            return;
-        }
-        if (url.endsWith('/v1/meta')) {
-            await route.fulfill({ status: 200, headers: cors, contentType: 'application/json', body: JSON.stringify(metaPayload) });
             return;
         }
         const bulkQuranMatch = url.match(/\/v1\/quran\/([^/?]+)$/);
@@ -238,10 +250,6 @@ async function setupMockRoutes(page) {
         });
     });
 
-    await page.route('https://api.acikkuran.com/**', async (route) => {
-        await route.fulfill({ status: 200, headers: cors, contentType: 'application/json', body: JSON.stringify({ data: { translation: { footnotes: [] } } }) });
-    });
-
     const fulfillAudio = async (route) => {
         await route.fulfill({
             status: 200,
@@ -272,6 +280,21 @@ async function assertInsideViewport(page, locator, label) {
     expect(box, `Missing bounding box for ${label}`).not.toBeNull();
     expect(box.x, `${label} clipped left`).toBeGreaterThanOrEqual(-1);
     expect(box.x + box.width, `${label} clipped right`).toBeLessThanOrEqual(vp.width + 1);
+}
+
+// On phones, following the played verse hides the header shortly after the tap: scroll up to get the tabs back
+async function revealMobileHeader(page) {
+    if (page.viewportSize().width >= 768) return;
+    await expect(async () => {
+        await page.evaluate(() => {
+            const el = document.getElementById('main-scroll');
+            el.dispatchEvent(new Event('wheel'));
+            el.scrollTop = 0;
+            el.dispatchEvent(new Event('scroll'));
+        });
+        await page.waitForTimeout(900);
+        await expect(page.locator('#quran-root > div > header')).not.toHaveClass(/quran-header-hidden/, { timeout: 200 });
+    }).toPass({ timeout: 15000 });
 }
 
 test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
@@ -306,7 +329,7 @@ test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
         await expect(page.locator('#quran-root header h1')).toContainText('Kuran Talebesi');
         await expect(page.locator('#quran-root h2', { hasText: 'Fâtiha' })).toBeVisible();
         await expect(page.getByRole('button', { name: 'Önceki görünüme dön' })).toHaveCount(0);
-        await expect.poll(() => routeState.faRequested).toBe(true);
+        await expect.poll(() => page.evaluate(() => document.fonts.check('900 16px "Font Awesome 6 Free"', '\uf013')), { timeout: 15000 }).toBe(true);
 
         // Dark mode toggle on root + forced-dark protection (<meta name="color-scheme"> syncs + darkreader-lock)
         await expect(page.locator('meta[name="darkreader-lock"]')).toHaveCount(1);
@@ -458,7 +481,7 @@ test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
         const shareCanvas = page.getByTestId('share-card-canvas');
         await expect(shareCanvas).toBeVisible();
         await shareModal.getByRole('button', { name: /Krem Mushaf/i }).click();
-        await shareModal.getByRole('button', { name: /Story 9:16/i }).click();
+        await shareModal.getByRole('button', { name: /Durum/i }).click();
         const canvasDims = await shareCanvas.evaluate(el => ({ w: el.width, h: el.height }));
         expect(canvasDims).toEqual({ w: 1080, h: 1920 });
         await shareModal.getByRole('button', { name: 'Paylaşım penceresini kapat' }).click();
@@ -500,15 +523,18 @@ test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
         await navContainer.getByRole('button', { name: 'Cüz & Sayfa' }).click();
         await navContainer.getByLabel('Mushaf sayfa numarası').fill('604');
         await navContainer.getByRole('button', { name: 'Git' }).click();
-        await expect(page.locator('#quran-root h2', { hasText: 'Nâs' })).toBeVisible();
-        // Verify 604-page Prev -> Next navigation actually switches pages (604 -> 603 Felak -> 604 Nâs)
+        await expect(page.locator('#quran-root h2', { hasText: 'İhlâs' })).toBeVisible();
+        // Verify 604-page Prev -> Next navigation actually switches pages (604 -> 603 -> 604)
         await page.getByRole('button', { name: 'Önceki Mushaf sayfası' }).click();
-        await expect(page.locator('#quran-root h2', { hasText: 'Felak' })).toBeVisible();
+        await expect(page.locator('#quran-root h2', { hasText: 'Kâfirûn' })).toBeVisible();
         await page.getByRole('button', { name: 'Sonraki Mushaf sayfası' }).click();
-        await expect(page.locator('#quran-root h2', { hasText: 'Nâs' })).toBeVisible();
+        await expect(page.locator('#quran-root h2', { hasText: 'İhlâs' })).toBeVisible();
+        expect(routeState.foreignFontRequests).toEqual([]);
         await assertNoHorizontalOverflow(page, 'Quran After Page 604 Jump');
 
         // 4. PlayerBar: Play -> Reciter Popover -> Sleep Timer -> Hıfz A-B (verify all popovers inside viewport!)
+        await page.goto('/#quran/114/1');
+        await expect(page.locator('#quran-root h2', { hasText: 'Nâs' })).toBeVisible();
         const firstAyahCard = page.locator('[id^="ayah-"]').first();
         await firstAyahCard.getByRole('button', { name: /Dinle/i }).click();
 
@@ -617,9 +643,13 @@ test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
     test('True Offline Mode: Tier 1 Full Quran Text+Tafsir bulk download -> context offline -> surah switch & offline search', async ({ page, context }) => {
         const errors = [];
         page.on('pageerror', err => errors.push(`pageerror: ${err.message}`));
-        page.on('console', msg => { if (msg.type() === 'error') errors.push(`console.error: ${msg.text()}`); });
+        page.on('console', msg => {
+            // The browser itself logs its own requests (tab icon) while this test is deliberately offline
+            if (msg.type() === 'error' && !/ERR_INTERNET_DISCONNECTED/.test(msg.text())) errors.push(`console.error: ${msg.text()}`);
+        });
 
         await setupMockRoutes(page);
+        await mockFullBulkDownload(page);
         await page.goto('/#quran/1');
         await expect(page.locator('#quran-root h2', { hasText: 'Fâtiha' })).toBeVisible();
 
@@ -753,6 +783,7 @@ test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
         await expect(plCards.nth(0).getByRole('button', { name: /^Dur$/i })).toBeVisible();
 
         // Switch to Kur'an -> Reader MUST restore scroll (>300), MUST NOT highlight Bakara 1, and MUST keep Bakara 3 bookmark!
+        await revealMobileHeader(page);
         await page.getByRole('button', { name: /^Kur'an$/i }).click();
         await page.waitForTimeout(180);
         const readerScrollAfterReturn = await page.evaluate(() => document.getElementById('main-scroll').scrollTop);
@@ -788,12 +819,14 @@ test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
         await player.getByRole('button', { name: /ayete git/i }).click();
         await expect(page.getByRole('heading', { name: 'Liste A' })).toBeVisible();
 
+        await revealMobileHeader(page);
         // 3. Switch to Kur'an & click Dinle on Bakara 1 -> switches playback source to Reader (NOT pausing!)
         await page.getByRole('button', { name: /^Kur'an$/i }).click();
         await page.locator('[id^="ayah-"] >> visible=true').nth(0).getByRole('button', { name: /Dinle/i }).click();
         await expect(page.locator('[id^="ayah-"] >> visible=true').nth(0).getByRole('button', { name: /^Dur$/i })).toBeVisible();
         await expect(player.getByTestId('player-source-badge')).toContainText('2:1/286');
 
+        await revealMobileHeader(page);
         // Switch to Notlarım -> Reader playback MUST NOT bleed into Notlarım's Bakara 1!
         await page.getByRole('button', { name: /Notlarım/i }).click();
         await expect(page.locator('#main-scroll')).toContainText('Bakara 1 izolasyon notu');
@@ -804,6 +837,7 @@ test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
         await noteAyahCard.getByRole('button', { name: /Dinle/i }).click();
         await expect(noteAyahCard.getByRole('button', { name: /^Dur$/i })).toBeVisible();
 
+        await revealMobileHeader(page);
         // Switch back to Kur'an -> Reader's Bakara 1 is NO LONGER highlighted; PlayerBar "Git" returns to Notlarım!
         await page.getByRole('button', { name: /^Kur'an$/i }).click();
         await expect(page.locator('[id^="ayah-"] >> visible=true').nth(0).getByRole('button', { name: /Dinle/i })).toBeVisible();
@@ -1094,6 +1128,7 @@ test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
         }
 
         await setupMockRoutes(page);
+        await mockFullBulkDownload(page);
 
         // 1. K2: Browser Back across Surahs (Fatiha -> Bakara -> goBack -> Fatiha) WITHOUT infinite loop!
         await page.goto('/#quran/1');

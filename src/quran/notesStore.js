@@ -8,6 +8,8 @@
  */
 import { useSyncExternalStore } from 'react';
 import { notes as dbNotes } from '../lib/storage.js';
+import { withTimeout } from '../lib/net.js';
+import { publish, subscribeTabSync } from '../lib/tabSync.js';
 
 let notesMap = new Map();       // Map<string, { text, surahNumber, numberInSurah, surahName, number, savedAt }>
 let loaded = false;
@@ -15,6 +17,14 @@ let loadPromise = null;
 
 const listeners = new Set();
 const pendingSaves = new Map(); // Map<string, { payload: object|null, timer: number }>
+const failedSaves = new Map();  // Map<string, object|null> — kept in memory and retried, never dropped silently
+const writeVersions = new Map(); // Map<string, number> — a slow old write can never hide a newer one
+
+export const NOTE_SAVE_FAILED_EVENT = 'quran_note_save_failed';
+export const NOTES_LOAD_FAILED_EVENT = 'quran_notes_load_failed';
+const notify = (name) => {
+    try { if (typeof window !== 'undefined') window.dispatchEvent(new Event(name)); } catch {}
+};
 
 export const makeNoteKey = (surahNumber, numberInSurah) => `quran_note_${surahNumber}_${numberInSurah}`;
 
@@ -55,22 +65,50 @@ const emitChange = () => {
     });
 };
 
-const persistKeyNow = (key, payload) => {
-    const op = payload ? dbNotes.set(key, payload) : dbNotes.remove(key);
-    return op.catch((err) => console.error(`[NotesStore] Failed to persist note ${key}:`, err));
+/** Resolves to true when the note is really on the device, false when it could not be saved. */
+const persistKeyNow = async (key, payload) => {
+    const version = (writeVersions.get(key) || 0) + 1;
+    writeVersions.set(key, version);
+    try {
+        if (payload) await dbNotes.set(key, payload);
+        else await dbNotes.remove(key);
+        if (writeVersions.get(key) === version) failedSaves.delete(key);
+        publish('note', { key, payload });
+        return true;
+    } catch (err) {
+        console.error(`[NotesStore] Failed to persist note ${key}:`, err);
+        if (writeVersions.get(key) === version) {
+            failedSaves.set(key, payload);
+            notify(NOTE_SAVE_FAILED_EVENT);
+        }
+        return false;
+    }
 };
 
+export const hasUnsavedNotes = () => failedSaves.size > 0;
+
 export const flushPendingNotes = () => {
-    if (pendingSaves.size === 0) return Promise.resolve();
-    const entries = Array.from(pendingSaves.entries());
-    pendingSaves.clear();
-    const ops = [];
-    for (const [key, entry] of entries) {
+    if (pendingSaves.size === 0 && failedSaves.size === 0) return Promise.resolve([]);
+    const work = new Map(failedSaves);
+    for (const [key, entry] of pendingSaves) {
         clearTimeout(entry.timer);
-        ops.push(persistKeyNow(key, entry.payload));
+        work.set(key, entry.payload);
     }
-    return Promise.all(ops);
+    pendingSaves.clear();
+    return Promise.all([...work].map(([key, payload]) => persistKeyNow(key, payload)));
 };
+
+// A note saved in another tab appears here too, unless this tab is in the middle of editing the same note
+subscribeTabSync('note', (change) => {
+    const key = change?.key;
+    if (!key || !loaded || pendingSaves.has(key) || failedSaves.has(key)) return;
+    const next = new Map(notesMap);
+    const rec = change.payload ? normalizeStoredRecord(key, change.payload) : null;
+    if (rec) next.set(key, rec);
+    else next.delete(key);
+    notesMap = next;
+    emitChange();
+});
 
 if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', () => {
@@ -79,12 +117,21 @@ if (typeof document !== 'undefined') {
 }
 if (typeof window !== 'undefined') {
     window.addEventListener('pagehide', flushPendingNotes);
+    // Last chance for the user: a note that could not be saved would be lost when the page closes
+    window.addEventListener('beforeunload', (event) => {
+        if (failedSaves.size === 0) return;
+        event.preventDefault();
+        event.returnValue = '';
+    });
 }
+
+const LOAD_RETRY_MS = [800, 2500, 6000];
+let loadAttempt = 0;
 
 export const ensureNotesLoaded = () => {
     if (loaded) return Promise.resolve(notesMap);
     if (loadPromise) return loadPromise;
-    loadPromise = dbNotes.getAll()
+    loadPromise = withTimeout(dbNotes.getAll(), 8000) // a hanging database is retried, then reported
         .then((all) => {
             const next = new Map();
             if (Array.isArray(all)) {
@@ -99,18 +146,26 @@ export const ensureNotesLoaded = () => {
                     if (rec) next.set(String(k), rec);
                 }
             }
-            for (const [k, entry] of pendingSaves.entries()) {
-                if (entry.payload) next.set(k, entry.payload);
+            const unsaved = new Map(failedSaves);
+            for (const [k, entry] of pendingSaves.entries()) unsaved.set(k, entry.payload);
+            for (const [k, payload] of unsaved) {
+                if (payload) next.set(k, payload);
                 else next.delete(k);
             }
             notesMap = next;
             loaded = true;
+            loadAttempt = 0;
             emitChange();
             return notesMap;
         })
         .catch((err) => {
+            // Not marked as loaded: showing "no notes" as if it were true would scare the user
             console.error('[NotesStore] Failed to load notes:', err);
-            loaded = true;
+            if (loadAttempt < LOAD_RETRY_MS.length) {
+                setTimeout(() => { if (!loaded) ensureNotesLoaded(); }, LOAD_RETRY_MS[loadAttempt++]);
+            } else {
+                notify(NOTES_LOAD_FAILED_EVENT);
+            }
             return notesMap;
         })
         .finally(() => {
@@ -169,11 +224,25 @@ export const deleteAyahNoteByKey = (noteKey) => {
         clearTimeout(prevPending.timer);
         pendingSaves.delete(key);
     }
+    const removed = notesMap.get(key) || null;
     const next = new Map(notesMap);
     next.delete(key);
     notesMap = next;
     emitChange();
-    return persistKeyNow(key, null);
+    return { removed, saved: persistKeyNow(key, null) };
+};
+
+/**
+ * Brings back a note deleted by mistake ("Geri Al"). Never overwrites a note written since then.
+ * Resolves to 'saved', 'unsaved' (shown, but could not be stored yet) or 'exists'.
+ */
+export const restoreAyahNote = async (noteKey, record) => {
+    const key = String(noteKey);
+    const rec = normalizeStoredRecord(key, record);
+    if (!rec || notesMap.has(key)) return 'exists';
+    notesMap = new Map(notesMap).set(key, rec);
+    emitChange();
+    return (await persistKeyNow(key, rec)) ? 'saved' : 'unsaved';
 };
 
 const subscribe = (listener) => {
@@ -189,6 +258,11 @@ export function useAyahNoteText(surahNumber, numberInSurah) {
         () => (key ? (notesMap.get(key)?.text || '') : ''),
         () => ''
     );
+}
+
+/** False until the notes have been read from the device ("no notes yet" must not be shown before that). */
+export function useNotesLoaded() {
+    return useSyncExternalStore(subscribe, () => loaded, () => loaded);
 }
 
 export function useAllNotesMap() {

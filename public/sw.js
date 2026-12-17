@@ -1,6 +1,6 @@
 const CACHE_NAME = 'quran-v3-1';
 const DYNAMIC_CACHE_NAME = 'quran-app-dynamic-v3-1';
-const FONTS_CDN_CACHE_NAME = 'quran-fonts-cdn-v1';
+const FONTS_CACHE_NAME = 'quran-fonts-v2'; // file names carry the version, so these never have to be fetched twice
 const TAFSIR_CACHE_NAME = 'quran-tafsir-v1';
 const WBW_CACHE_NAME = 'quran-wbw-v1';
 const AUDIO_CACHE_NAME = 'quran-audio-v2';
@@ -132,6 +132,25 @@ const STATIC_ASSETS = [
     /*__PRECACHE_ASSETS__*/
 ];
 
+// What every screen needs; other fonts are stored the first time they are used
+const ESSENTIAL_FONTS = [
+    './fonts/simge-6.4.0.css',
+    './fonts/simge-6.4.0-solid.woff2',
+    './fonts/simge-6.4.0-regular.woff2',
+    './fonts/inter-v20-latin.woff2',
+    './fonts/inter-v20-latin-ext.woff2',
+    './fonts/amiri-v30-arabic-400.woff2',
+    './fonts/amiri-v30-arabic-700.woff2'
+];
+
+async function storeEssentialFonts() {
+    const cache = await caches.open(FONTS_CACHE_NAME);
+    await Promise.allSettled(ESSENTIAL_FONTS.map(async (path) => {
+        const url = new URL(path, self.registration.scope).href;
+        if (!await cache.match(url)) await cache.add(url);
+    }));
+}
+
 self.addEventListener('message', (event) => {
     if (event.data && event.data.type === 'SKIP_WAITING') {
         self.skipWaiting();
@@ -141,14 +160,17 @@ self.addEventListener('message', (event) => {
 self.addEventListener('install', (event) => {
     // Wait cleanly for user confirmation ("Yeni sürüm hazır! [Yenile]") when updating an existing SW
     event.waitUntil(
-        caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_ASSETS))
+        Promise.all([
+            caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_ASSETS)),
+            storeEssentialFonts()
+        ])
     );
 });
 
 const PRESERVED_CACHES = new Set([
     CACHE_NAME,
     DYNAMIC_CACHE_NAME,
-    FONTS_CDN_CACHE_NAME,
+    FONTS_CACHE_NAME,
     TAFSIR_CACHE_NAME,
     WBW_CACHE_NAME,
     AUDIO_CACHE_NAME
@@ -187,8 +209,7 @@ self.addEventListener('fetch', (event) => {
 
     // 2. API Requests — Stale-While-Revalidate (skip WBW /verses/by_chapter/ since IndexedDB caches it directly)
     if (url.origin === 'https://api.alquran.cloud' ||
-        (url.origin === 'https://api.quran.com' && !url.pathname.includes('/verses/by_chapter/')) ||
-        url.origin === 'https://api.acikkuran.com') {
+        (url.origin === 'https://api.quran.com' && !url.pathname.includes('/verses/by_chapter/'))) {
         event.respondWith(
             caches.match(event.request, { ignoreVary: true }).then((cachedResponse) => {
                 const networkFetch = fetch(event.request).then((networkResponse) => {
@@ -220,17 +241,15 @@ self.addEventListener('fetch', (event) => {
         return;
     }
 
-    // 3. Google Fonts & CDN assets (FontAwesome) — Dedicated Preserved Cache First (never evicted by API trim!)
-    if (url.origin === 'https://fonts.googleapis.com' ||
-        url.origin === 'https://fonts.gstatic.com' ||
-        url.origin === 'https://cdnjs.cloudflare.com') {
+    // 3. Our own fonts and icons — Cache First, kept across app updates
+    if (url.origin === self.location.origin && url.pathname.includes('/fonts/')) {
         event.respondWith(
-            caches.match(event.request, { ignoreVary: true }).then((cachedResponse) => {
+            caches.match(event.request.url, { ignoreVary: true }).then((cachedResponse) => {
                 if (cachedResponse) return cachedResponse;
                 return fetch(event.request).then((networkResponse) => {
-                    if (networkResponse.status === 200) {
+                    if (networkResponse.status === 200 && !networkResponse.redirected && !isPoisonedHtmlForAsset(event.request.url, networkResponse)) {
                         const copy = networkResponse.clone();
-                        event.waitUntil(caches.open(FONTS_CDN_CACHE_NAME).then((cache) => cache.put(event.request, copy)).catch(() => {}));
+                        event.waitUntil(caches.open(FONTS_CACHE_NAME).then((cache) => cache.put(event.request.url, copy)).catch(() => {}));
                     }
                     return networkResponse;
                 }).catch(() => new Response('', { status: 503 }));
@@ -263,8 +282,29 @@ self.addEventListener('fetch', (event) => {
     // 6. Same-origin Static Assets & App Shell
     if (url.origin !== self.location.origin) return;
 
+    const isNavigation = event.request.mode === 'navigate';
+    const route = url.pathname.slice(new URL(self.registration.scope).pathname.length);
+
+    // Our own functions and our own text files: never stored here (the app keeps the texts in its own database)
+    if (route.startsWith('api/') || route.startsWith('data/kuran/') || route.startsWith('data/yazi/')) return;
+
+    // Shared verse links (/a/2/255) are answered by the server; without internet open the verse in the app itself
+    const sharedVerse = /^a\/(\d{1,3})\/(\d{1,3})\/?$/.exec(route);
+    if (isNavigation && sharedVerse) {
+        event.respondWith(fetch(event.request).catch(() =>
+            Response.redirect(`${self.registration.scope}#quran/${sharedVerse[1]}/${sharedVerse[2]}`)));
+        return;
+    }
+
+    // Any other page than the app itself (tasi.html) must never be stored as "the app"
+    if (isNavigation && route !== '' && route !== 'index.html') {
+        event.respondWith(fetch(event.request).catch(() =>
+            caches.match('./offline.html', { ignoreVary: true }).then((res) => res || Response.error())));
+        return;
+    }
+
     // 6a. HTML Navigations / index.html — Network First + sequential offline fallback (request -> ./index.html -> ./offline.html)
-    const isHtmlNavigation = event.request.mode === 'navigate'
+    const isHtmlNavigation = isNavigation
         || url.pathname === '/'
         || url.pathname.endsWith('/index.html');
     if (isHtmlNavigation) {

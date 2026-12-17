@@ -4,11 +4,12 @@ import { AYAH_COUNTS, RECITERS, findVisibleAyahElement, formatTime, safeStorage 
 import { getRemainingSleepSeconds } from '../sleepTimerUtils.js';
 import { scrollToAyahElement, requestMobileHeaderHidden } from '../scrollUtils.js';
 import { useModalBackHandler } from '../useModalBackHandler.js';
+import { resolveHifzRange, tidyHifzInput } from '../hifzRange.js';
 
 const PlayerBar = () => {
     const {
         fetchSurah, surahs, activeSurah, jumpTargetRef, setViewMode,
-        playlists, activePlaylist, setActivePlaylist, viewMode, ayahs, rawMatches, detailedResults,
+        playlists, activePlaylist, openPlaylist, viewMode, ayahs,
         setDisplayLimit, setPlaylistLimit, skipDisplayResetRef
     } = useQuranData();
 
@@ -19,7 +20,8 @@ const PlayerBar = () => {
         activeReciter, changeReciter,
         sleepTimerMode, sleepEndsAt, setSleepTimer,
         hifzRange, clearHifzRange, startHifzRange,
-        playbackSource, playbackContextRef, playbackPlaylistRef, playbackQueueRef
+        playbackSource, playbackContextRef, playbackPlaylistRef, playbackQueueRef,
+        getSearchQueue, isSearchSessionOpen
     } = useQuranAudio();
 
     const [currentTime, setCurrentTime] = useState(0);
@@ -86,8 +88,9 @@ const PlayerBar = () => {
 
     const currentSurahNum = Number(activeAyah?.surahNumber || activeSurah?.number || 1);
     const maxAyahsInCurrent = AYAH_COUNTS[currentSurahNum - 1] || 7;
-    const [hifzStart, setHifzStart] = useState(1);
-    const [hifzEnd, setHifzEnd] = useState(5);
+    // Kept as typed text; resolveHifzRange() makes a valid range out of it
+    const [hifzStartText, setHifzStartText] = useState('1');
+    const [hifzEndText, setHifzEndText] = useState('5');
     const [hifzRepeats, setHifzRepeats] = useState(0);
 
     useEffect(() => {
@@ -137,26 +140,32 @@ const PlayerBar = () => {
     const scrollToActiveAyah = () => {
         if (!activeAyah) return;
         const ctx = playbackContextRef.current;
-        const isPlaylistPlayback = ctx === 'playlist' && !!playbackPlaylistRef.current;
+        const playedPlaylist = ctx === 'playlist' ? playbackPlaylistRef.current : null;
+        // A personal list may have been deleted meanwhile
+        const isPlaylistPlayback = !!playedPlaylist
+            && (playedPlaylist.isCurated || !!playlists?.some(p => String(p.id) === String(playedPlaylist.id)));
+        // The search it was started from may be closed or replaced: then the verse is shown in its surah
         const targetViewMode = isPlaylistPlayback
             ? 'playlist_view'
-            : (ctx === 'my_notes' || ctx === 'search')
+            : (ctx === 'my_notes' || (ctx === 'search' && isSearchSessionOpen()))
                 ? ctx
                 : 'reader';
-        const needsViewChange = viewMode !== targetViewMode;
+        const needsViewChange = viewMode !== targetViewMode
+            || (isPlaylistPlayback && String(activePlaylist?.id) !== String(playedPlaylist.id));
 
-        if (isPlaylistPlayback && String(activePlaylist?.id) !== String(playbackPlaylistRef.current?.id)) {
-            setActivePlaylist(playbackPlaylistRef.current);
-        }
         if (isPlaylistPlayback) {
-            const plIdx = (playbackPlaylistRef.current?.items || []).findIndex(a => Number(a.number) === Number(activeAyah.number));
+            if (needsViewChange) openPlaylist(playedPlaylist);
+            const plIdx = (playedPlaylist.items || []).findIndex(a => Number(a.number) === Number(activeAyah.number));
             if (plIdx !== -1) setPlaylistLimit(prev => Math.max(prev, plIdx + 10));
+        } else if (needsViewChange) {
+            setViewMode(targetViewMode);
         }
-        if (needsViewChange) setViewMode(targetViewMode);
 
         const targetSurahNum = parseInt(activeAyah.surahNumber, 10);
         const targetAyahNum = parseInt(activeAyah.numberInSurah, 10);
-        const isSameSurah = targetViewMode === 'reader' && activeSurah?.number === targetSurahNum;
+        const isSameSurah = targetViewMode === 'reader'
+            && Number(activeSurah?.number) === targetSurahNum
+            && Number(ayahs[0]?.surahNumber) === targetSurahNum;
 
         if (isSameSurah) {
             const target = ayahs.find(a => a.numberInSurah === targetAyahNum);
@@ -217,17 +226,18 @@ const PlayerBar = () => {
         ? ((!playbackPlaylistRef.current.isCurated && playlists?.find(p => String(p.id) === String(playbackPlaylistRef.current.id))) || playbackPlaylistRef.current)
         : null;
 
+    const searchQueue = playbackSource?.context === 'search' ? getSearchQueue() : { items: [], total: 0 };
     const activeQueueList = (() => {
         if (playbackSource?.context === 'playlist') {
             if (playbackQueueRef?.current?.length > 0) return playbackQueueRef.current;
             return livePlayingPlaylist?.items || [];
         }
         if (playbackSource?.context === 'my_notes') return playbackQueueRef?.current || [];
-        if (playbackSource?.context === 'search') return detailedResults || [];
+        if (playbackSource?.context === 'search') return searchQueue.items;
         return (surahPlaybackRef?.current?.ayahs?.length > 1 ? surahPlaybackRef.current.ayahs : ayahs) || [];
     })();
     const activeQueueIndex = activeQueueList.findIndex(a => Number(a.number) === Number(activeAyah.number));
-    const activeQueueTotal = playbackSource?.context === 'search' ? Math.max(activeQueueList.length, rawMatches?.length || 0) : activeQueueList.length;
+    const activeQueueTotal = playbackSource?.context === 'search' ? Math.max(activeQueueList.length, searchQueue.total) : activeQueueList.length;
     const queueCounterLabel = isReaderPlayback
         ? (totalAyahsInSurah ? `${currentSurahNum}:${activeAyah.numberInSurah}/${totalAyahsInSurah}` : `${currentSurahNum}:${activeAyah.numberInSurah}`)
         : (activeQueueIndex !== -1 ? `${activeQueueIndex + 1}/${activeQueueTotal}` : '');
@@ -266,19 +276,25 @@ const PlayerBar = () => {
             const next = prev === name ? null : name;
             if (next === 'hifz') {
                 if (hifzRange && hifzRange.surahNumber === currentSurahNum) {
-                    setHifzStart(hifzRange.startAyah);
-                    setHifzEnd(hifzRange.endAyah);
+                    setHifzStartText(String(hifzRange.startAyah));
+                    setHifzEndText(String(hifzRange.endAyah));
                     setHifzRepeats(hifzRange.maxRepeats);
                 } else {
                     const start = Math.max(1, Number(activeAyah?.numberInSurah) || 1);
                     const end = Math.min(maxAyahsInCurrent, start + 4);
-                    setHifzStart(start);
-                    setHifzEnd(end);
+                    setHifzStartText(String(start));
+                    setHifzEndText(String(end));
                     setHifzRepeats(0);
                 }
             }
             return next;
         });
+    };
+
+    const hifzSelection = resolveHifzRange(hifzStartText, hifzEndText, maxAyahsInCurrent);
+    const submitHifzRange = () => {
+        startHifzRange(hifzSelection.start, hifzSelection.end, hifzRepeats, currentSurahNum);
+        setOpenPanel(null);
     };
 
     const progressPct = duration > 0 ? Math.min(100, Math.max(0, (currentTime / duration) * 100)) : 0;
@@ -532,12 +548,11 @@ const PlayerBar = () => {
                                 type="number"
                                 min={1}
                                 max={maxAyahsInCurrent}
-                                value={hifzStart}
-                                onChange={(e) => {
-                                    const v = Math.max(1, Math.min(maxAyahsInCurrent, parseInt(e.target.value, 10) || 1));
-                                    setHifzStart(v);
-                                    if (v > hifzEnd) setHifzEnd(v);
-                                }}
+                                value={hifzStartText}
+                                inputMode="numeric"
+                                onChange={(e) => setHifzStartText(e.target.value)}
+                                onBlur={() => setHifzStartText(t => tidyHifzInput(t, maxAyahsInCurrent))}
+                                onKeyDown={(e) => { if (e.key === 'Enter') submitHifzRange(); }}
                                 className="mt-1 w-full p-1.5 rounded-lg border border-gray-200 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-900 text-sm font-bold text-center text-gray-800 dark:text-white"
                             />
                         </label>
@@ -545,13 +560,13 @@ const PlayerBar = () => {
                             Bitiş Ayeti (max {maxAyahsInCurrent})
                             <input
                                 type="number"
-                                min={hifzStart}
+                                min={1}
                                 max={maxAyahsInCurrent}
-                                value={hifzEnd}
-                                onChange={(e) => {
-                                    const v = Math.max(hifzStart, Math.min(maxAyahsInCurrent, parseInt(e.target.value, 10) || hifzStart));
-                                    setHifzEnd(v);
-                                }}
+                                value={hifzEndText}
+                                inputMode="numeric"
+                                onChange={(e) => setHifzEndText(e.target.value)}
+                                onBlur={() => setHifzEndText(t => tidyHifzInput(t, maxAyahsInCurrent))}
+                                onKeyDown={(e) => { if (e.key === 'Enter') submitHifzRange(); }}
                                 className="mt-1 w-full p-1.5 rounded-lg border border-gray-200 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-900 text-sm font-bold text-center text-gray-800 dark:text-white"
                             />
                         </label>
@@ -578,10 +593,10 @@ const PlayerBar = () => {
                     <div className="flex gap-1.5">
                         <button
                             type="button"
-                            onClick={() => { startHifzRange(hifzStart, hifzEnd, hifzRepeats); setOpenPanel(null); }}
+                            onClick={submitHifzRange}
                             className="flex-1 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold transition-colors"
                         >
-                            Aralığı Başlat ({hifzStart}–{hifzEnd})
+                            Aralığı Başlat ({hifzSelection.start}–{hifzSelection.end})
                         </button>
                         {hifzRange && (
                             <button

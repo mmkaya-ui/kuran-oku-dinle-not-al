@@ -3,7 +3,7 @@ import { playlists as dbPlaylists } from '../../lib/storage.js';
 import { isWakeLockSupported } from '../../lib/wakeLock.js';
 import { useQuranPrefs, useQuranData, useQuranAudio } from '../QuranContext.jsx';
 import { ARABIC_FONTS, ARABIC_SCRIPTS, THEME_MODES, TRANSLATIONS_META, UI_SCALES, VIEW_PRESETS } from '../constants.js';
-import { exportFullBackup, importFullBackup } from '../fullBackup.js';
+import { downloadFullBackupFile, importFullBackup } from '../fullBackup.js';
 import { reloadNotesStore } from '../notesStore.js';
 import { TAJWEED_LEGEND } from '../tajweedParser.js';
 import { useModalBackHandler } from '../useModalBackHandler.js';
@@ -24,23 +24,11 @@ const ViewSettingsModal = ({ isOpen, onClose }) => {
 
     const handleExportFullBackup = async () => {
         try {
-            const payload = await exportFullBackup();
-            const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-            const url = URL.createObjectURL(blob);
-            const a = document.createElement('a');
-            a.href = url;
-            a.download = `kuran-tam-yedek-${new Date().toISOString().slice(0, 10)}.json`;
-            document.body.appendChild(a);
-            try {
-                a.click();
-            } finally {
-                a.remove();
-                setTimeout(() => URL.revokeObjectURL(url), 10000);
-            }
-            showToast(`Tam yedek indirildi (${payload.notes.length} not, ${payload.playlists.length} liste) ✓`);
+            const saved = await downloadFullBackupFile();
+            showToast(`Tam yedek indirildi (${saved.notes} not, ${saved.playlists} liste) ✓`);
         } catch (err) {
             console.error('[FullBackup] export failed:', err);
-            showToast('Tam yedek oluşturulamadı.');
+            showToast('Tam yedek oluşturulamadı.', { tone: 'warn' });
         }
     };
 
@@ -61,10 +49,10 @@ const ViewSettingsModal = ({ isOpen, onClose }) => {
                 showToast(`Yedek yüklendi: ${res.restoredNotes} not, ${res.restoredPlaylists} liste ✓`);
             } catch (err) {
                 console.error('[FullBackup] import failed:', err);
-                showToast(err?.message || 'Geçersiz yedek dosyası.');
+                showToast(err?.message || 'Geçersiz yedek dosyası.', { tone: 'warn' });
             }
         };
-        reader.onerror = () => showToast('Yedek dosyası okunamadı.');
+        reader.onerror = () => showToast('Yedek dosyası okunamadı.', { tone: 'warn' });
         reader.readAsText(file);
         e.target.value = '';
     };

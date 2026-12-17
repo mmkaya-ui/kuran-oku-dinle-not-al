@@ -1,7 +1,7 @@
 {
   "name": "kuran-talebesi",
   "private": true,
-  "version": "3.0.0",
+  "version": "3.1.0",
   "license": "UNLICENSED",
   "type": "module",
   "engines": {
@@ -10,6 +10,8 @@
   "description": "Kuran Talebesi — Çevrimdışı destekli Kur'an-ı Kerim okuma, dinleme, arama, hıfz ve hatim PWA uygulaması",
   "scripts": {
     "dev": "vite",
+    "veri": "node scripts/veri-indir.mjs",
+    "prebuild": "node scripts/veri-indir.mjs --eksikse",
     "build": "vite build && node scripts/inline-css.cjs",
     "preview": "vite preview",
     "test": "vitest run",

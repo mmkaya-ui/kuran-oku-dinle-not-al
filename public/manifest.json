@@ -11,6 +11,25 @@
     "background_color": "#047857",
     "theme_color": "#047857",
     "categories": ["education", "lifestyle"],
+    "shortcuts": [
+        {
+            "name": "Kaldığım yer",
+            "description": "Son okunan ayetten devam et",
+            "url": "./index.html#quran/devam",
+            "icons": [{ "src": "icon-96.png", "sizes": "96x96", "type": "image/png" }]
+        },
+        {
+            "name": "Ara",
+            "description": "Ayet, sure, cüz veya sayfa ara",
+            "url": "./index.html#quran/ara",
+            "icons": [{ "src": "icon-96.png", "sizes": "96x96", "type": "image/png" }]
+        },
+        {
+            "name": "Notlarım",
+            "url": "./index.html#quran/notes",
+            "icons": [{ "src": "icon-96.png", "sizes": "96x96", "type": "image/png" }]
+        }
+    ],
     "icons": [
         {
             "src": "icon-96.png",

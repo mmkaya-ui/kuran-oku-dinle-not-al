@@ -57,7 +57,7 @@ if (inlinedCssFilename) {
 // into CACHE_NAME so:
 // 1. Cold airplane-mode reload works even after first visit or SW update (all JS chunks precached)
 // 2. Every code change auto-triggers the iOS/Android PWA "Yeni sürüm hazır! [Yenile]" bar
-// 3. Offline TAFSIR_CACHE_NAME, FONTS_CDN_CACHE_NAME, and AUDIO_CACHE_NAME remain untouched.
+// 3. Offline TAFSIR_CACHE_NAME, FONTS_CACHE_NAME, and AUDIO_CACHE_NAME remain untouched.
 const swPath = path.join(distPath, 'sw.js');
 if (!fs.existsSync(swPath)) {
     throw new Error('dist/sw.js not found after Vite build!');

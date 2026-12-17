@@ -5,13 +5,14 @@ import {
     stripBismillahPrefix,
     parseTajweedTokens,
     splitVerseIntoWords,
+    stripTajweedMarkup,
     findActiveWordIndex,
     toArabicDigits
 } from '../../src/quran/tajweedParser.js';
 
 describe('tajweedParser', () => {
-    it('covers all 16 AlQuran Cloud tajweed rule codes and exposes legend', () => {
-        const expectedCodes = ['a', 'c', 'd', 'f', 'g', 'h', 'i', 'l', 'm', 'n', 'o', 'p', 'q', 's', 'u', 'w'];
+    it('covers all 17 AlQuran Cloud tajweed rule codes and exposes legend', () => {
+        const expectedCodes = ['a', 'b', 'c', 'd', 'f', 'g', 'h', 'i', 'l', 'm', 'n', 'o', 'p', 'q', 's', 'u', 'w'];
         expectedCodes.forEach(code => {
             expect(TAJWEED_RULES[code]).toBeDefined();
             expect(TAJWEED_RULES[code].label.length).toBeGreaterThan(0);
@@ -111,6 +112,38 @@ describe('tajweedParser', () => {
         expect(findActiveWordIndex(segs, 12.0)).toBeNull();
         expect(findActiveWordIndex([], 6.5)).toBeNull();
         expect(findActiveWordIndex(null, NaN)).toBeNull();
+    });
+
+    it('never shows bracket codes: nested rules are coloured by the innermost rule', () => {
+        const nested = 'سَبَق[o[ُوٓ[s[اْ]‌ۚ] إِ[g[نّ]َ';
+        const tokens = parseTajweedTokens(nested);
+        const text = tokens.map(t => t.text).join('');
+        expect(text).not.toMatch(/[[\]a-z]/);
+        expect(text).toBe(stripTajweedMarkup(nested));
+        expect(tokens.map(t => t.code)).toEqual([null, 'o', 's', 'o', null, 'g', null]);
+        expect(parseTajweedTokens('[b[لَّ]هُ')[0]).toMatchObject({ text: 'لَّ', code: 'b', label: 'İdgam' });
+    });
+
+    it('falls back to the plain verse when the markup is damaged', () => {
+        for (const damaged of ['قُلْ [q[د', 'قُلْ ]د', '[q:12[د قُلْ', '[[قُلْ]']) {
+            const text = parseTajweedTokens(damaged).map(t => t.text).join('');
+            expect(text).not.toMatch(/[[\]a-z0-9:]/);
+            expect(text).toContain('قُلْ');
+        }
+        expect(parseTajweedTokens('')).toEqual([]);
+        expect(parseTajweedTokens(null)).toEqual([]);
+    });
+
+    it('counts words like the word meanings do in the verses with a split word', () => {
+        const count = (text, verseKey, isTajweed = false) => splitVerseIntoWords(text, { verseKey, isTajweed }).length;
+        const taha94 = 'قَالَ يَا ابْنَ أُمَّ لَا تَأْخُذْ بِلِحْيَتِي وَلَا بِرَأْسِي إِنِّي خَشِيتُ أَنْ تَقُولَ فَرَّقْتَ بَيْنَ بَنِي إِسْرَائِيلَ وَلَمْ تَرْقُبْ قَوْلِي';
+        expect(count(taha94, '20:94')).toBe(18);
+        expect(count(taha94, '20:93')).toBe(19); // no other verse is touched
+        expect(count('سَلَامٌ عَلَىٰ إِلْ يَاسِينَ', '37:130')).toBe(3);
+        expect(count('وَأَنْ لَوِ اسْتَقَامُوا عَلَى الطَّرِيقَةِ لَأَسْقَيْنَاهُمْ مَاءً غَدَقًا', '72:16')).toBe(7);
+        const joined = splitVerseIntoWords('سَلَامٌ عَلَىٰ إِلْ يَاسِينَ', { verseKey: '37:130' });
+        expect(joined.map(w => w.wordIndex)).toEqual([1, 2, 3]);
+        expect(joined[2].tokens.map(t => t.text).join('')).toBe('إِلْ يَاسِينَ');
     });
 
     it('converts Western digits to Eastern Arabic-Indic digits', () => {

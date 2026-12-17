@@ -5,7 +5,8 @@
  * for Uthmani word text & Latin transliteration — never falling back to English meanings.
  */
 import { bigCache } from '../lib/storage.js';
-import { fetchWithRetry, getBoundedMapEntry, setBoundedMapEntry } from './constants.js';
+import { AYAH_COUNTS, fetchJsonWithRetry, getBoundedMapEntry, setBoundedMapEntry } from './constants.js';
+import { QURAN_COM_REFRESH_MS } from './surahAudioMeta.js';
 
 export const WBW_CACHE_NAME = 'quran-wbw-v1';
 const MAX_MEMORY_WBW_SURAHS = 12;
@@ -65,10 +66,11 @@ export function buildWbwFromLocalTr(localTrByAyah) {
 
 async function fetchLocalTurkishWbw(sNum, signal) {
     try {
-        const res = await fetch(`./data/wbw/tr/${sNum}.json`, signal ? { signal } : undefined);
-        if (!res.ok) return null;
-        const json = await res.json();
-        return (json && typeof json === 'object' && !Array.isArray(json)) ? json : null;
+        return await fetchJsonWithRetry(`./data/wbw/tr/${sNum}.json`, {
+            signal,
+            retries: 2,
+            validate: (json) => !!json && typeof json === 'object' && !Array.isArray(json)
+        });
     } catch (err) {
         if (err?.name === 'AbortError') throw err;
         return null;
@@ -88,12 +90,32 @@ async function fetchQuranComWbwVerses(sNum, signal) {
         }
         guard++;
         const url = `https://api.quran.com/api/v4/verses/by_chapter/${sNum}?words=true&language=tr&word_fields=text_uthmani&per_page=300&page=${page}`;
-        const res = await fetchWithRetry(url, signal ? { signal } : {}, 2, 400);
-        const data = await res.json();
+        const data = await fetchJsonWithRetry(url, { signal, retries: 2, delayMs: 400 });
         if (Array.isArray(data?.verses)) allVerses.push(...data.verses);
         page = data?.pagination?.next_page || null;
     }
     return (!page && allVerses.length > 0) ? allVerses : null;
+}
+
+const wordsKey = (sNum) => `quran_wbw_tr_v2_${sNum}`;
+const wordsDateKey = (sNum) => `quran_wbw_tr_v2_date_${sNum}`;
+
+function storeWords(sNum, words) {
+    bigCache.set(wordsKey(sNum), words).catch(() => {});
+    bigCache.set(wordsDateKey(sNum), Date.now()).catch(() => {});
+}
+
+/** Quran.com asks for a fresh copy at least weekly. The stored one stays in use until a complete new one is there. */
+async function refreshQuietlyWhenOld(sNum) {
+    try {
+        if (navigator.onLine === false) return;
+        const storedAt = Number(await bigCache.get(wordsDateKey(sNum))) || 0;
+        if (Date.now() - storedAt < QURAN_COM_REFRESH_MS) return;
+        const [localTr, verses] = await Promise.all([fetchLocalTurkishWbw(sNum), fetchQuranComWbwVerses(sNum)]);
+        if (!localTr || !verses) return;
+        const fresh = parseWbwVersesResponse(verses, localTr);
+        if (Object.keys(fresh).length === AYAH_COUNTS[sNum - 1]) storeWords(sNum, fresh);
+    } catch {}
 }
 
 export async function fetchSurahWordByWord(surahNumber, { signal } = {}) {
@@ -104,12 +126,13 @@ export async function fetchSurahWordByWord(surahNumber, { signal } = {}) {
     if (memHit) return memHit;
     if (!signal && inFlight.has(sNum)) return inFlight.get(sNum);
 
-    const cacheKey = `quran_wbw_tr_v2_${sNum}`;
+    const cacheKey = wordsKey(sNum);
     const promise = (async () => {
         try {
             const cached = await bigCache.get(cacheKey);
             if (cached && typeof cached === 'object' && Object.keys(cached).length > 0) {
                 setBoundedMapEntry(memoryCache, sNum, cached, MAX_MEMORY_WBW_SURAHS);
+                refreshQuietlyWhenOld(sNum);
                 return cached;
             }
 
@@ -131,9 +154,10 @@ export async function fetchSurahWordByWord(surahNumber, { signal } = {}) {
                 if (Object.keys(combined).length > 0) {
                     // Only cache in RAM & IndexedDB v2 once verified local Turkish meanings are merged
                     // (never pin a degraded empty-Turkish response if local JSON temporarily failed!)
-                    if (localTr) {
+                    // ...and only when no verse is missing from the answer
+                    if (localTr && Object.keys(combined).length === AYAH_COUNTS[sNum - 1]) {
                         setBoundedMapEntry(memoryCache, sNum, combined, MAX_MEMORY_WBW_SURAHS);
-                        bigCache.set(cacheKey, combined).catch(() => {});
+                        storeWords(sNum, combined);
                         bigCache.remove(`quran_wbw_tr_v1_${sNum}`).catch(() => {});
                     }
                     return combined;
