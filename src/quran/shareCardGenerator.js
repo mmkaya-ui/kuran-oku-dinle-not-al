@@ -50,6 +50,10 @@ export const SHARE_CARD_TEXT_SIZES = Object.freeze({
     large: { id: 'large', label: 'Büyük', scale: 1.22 }
 });
 
+/** The picture chat apps show for a shared link. Seen small, so: thin margins, big letters, no address. */
+export const LINK_PREVIEW_SIZE = Object.freeze({ width: 1200, height: 630 });
+const PREVIEW_MIN_SCALE = 0.69;
+
 export const MAX_SHARE_NOTE_LENGTH = 140;
 
 export const DEFAULT_SHARE_OPTIONS = Object.freeze({
@@ -242,10 +246,14 @@ function drawFooter(ctx, theme, { link, credit, centerX, baseY, zoom }) {
     ctx.fillText(withoutProtocol(link), centerX, baseY - 6);
 }
 
+// Small signs above the line (ۖ ۚ ۗ ...) reach far up: such verses need more room between the lines
+const PAUSE_MARKS = /[\u06D6-\u06DC]/;
+
 const SCALES = [1, 0.92, 0.84, 0.76, 0.69, 0.62, 0.56, 0.5];
 
 /** Finds the biggest text size at which everything fits; only as a last resort the texts are shortened. */
-function layoutBlocks(ctx, blocks, maxWidth, usableHeight) {
+function layoutBlocks(ctx, blocks, maxWidth, usableHeight, minScale = 0) {
+    const scales = SCALES.filter(scale => scale >= minScale);
     const wrapAt = (block, scale, maxLines) => {
         const size = Math.max(block.minSize, Math.round(block.size * scale));
         ctx.font = block.font(size);
@@ -259,13 +267,13 @@ function layoutBlocks(ctx, blocks, maxWidth, usableHeight) {
     const gapsAt = (scale) => blocks.slice(1).map((_, i) => Math.round((blocks[i].kind === 'arabic' ? 64 : 34) * Math.max(scale, 0.6)));
     const heightOf = (laid, gaps) => laid.reduce((sum, b) => sum + b.lines.length * b.lineHeight, 0) + gaps.reduce((a, b) => a + b, 0);
 
-    for (const scale of SCALES) {
+    for (const scale of scales) {
         const laid = blocks.map(b => wrapAt(b, scale, 400));
         const gaps = gapsAt(scale);
         const height = heightOf(laid, gaps);
         if (height <= usableHeight) return { laid, gaps, height, shortened: false };
     }
-    const scale = SCALES[SCALES.length - 1];
+    const scale = scales[scales.length - 1];
     const gaps = gapsAt(scale);
     const full = blocks.map(b => wrapAt(b, scale, 400));
     const textHeight = heightOf(full, []);
@@ -289,17 +297,18 @@ export function renderAyahShareCanvas(canvas, {
     note = '',
     photo = null,
     arabicFont = "'Amiri', serif",
+    isLinkPreview = false,
     ...rawOptions
 }) {
     const ctx = canvas?.getContext('2d');
     if (!ctx) return { shortened: false };
     const options = cleanShareOptions(rawOptions);
     const theme = SHARE_CARD_THEMES[options.themeId];
-    const { width, height } = SHARE_CARD_FORMATS[options.formatId];
+    const { width, height } = isLinkPreview ? LINK_PREVIEW_SIZE : SHARE_CARD_FORMATS[options.formatId];
     canvas.width = width;
     canvas.height = height;
 
-    const pad = 54;
+    const pad = isLinkPreview ? 26 : 54;
     const centerX = width / 2;
     const isTall = height > 1500;
     const zoom = isTall ? 1.3 : 1; // header and footer of the tall picture
@@ -311,7 +320,7 @@ export function renderAyahShareCanvas(canvas, {
 
     ctx.fillStyle = theme.accentColor;
     ctx.font = `600 ${Math.round(28 * zoom)}px Inter, system-ui, sans-serif`;
-    ctx.fillText(`✦  ${surahName.toLocaleUpperCase('tr')} SURESİ · ${ayahNumber}. AYET  ✦`, centerX, pad + (isTall ? 130 : 82));
+    ctx.fillText(`✦  ${surahName.toLocaleUpperCase('tr')} SURESİ · ${ayahNumber}. AYET  ✦`, centerX, pad + (isTall ? 130 : isLinkPreview ? 56 : 82));
 
     const tidy = (text) => String(text || '').replace(/^\uFEFF/, '').replace(/\s+/g, ' ').trim();
     const arabicText = options.showArabic ? tidy(arabic) : '';
@@ -320,20 +329,22 @@ export function renderAyahShareCanvas(canvas, {
     const noteText = tidy(note).slice(0, MAX_SHARE_NOTE_LENGTH);
 
     const length = arabicText.length + translitText.length + mealText.length;
-    const base = (length > 420 ? 0.72 : length > 240 ? 0.84 : length > 110 ? 1 : 1.25) * SHARE_CARD_TEXT_SIZES[options.sizeId].scale * (isTall ? 1.25 : 1);
+    const base = isLinkPreview
+        ? (length > 110 ? 1.1 : 1.5)
+        : (length > 420 ? 0.72 : length > 240 ? 0.84 : length > 110 ? 1 : 1.25) * SHARE_CARD_TEXT_SIZES[options.sizeId].scale * (isTall ? 1.25 : 1);
     const latin = (weight, style = '') => (size) => `${style}${weight} ${size}px Inter, system-ui, sans-serif`;
     const blocks = [
-        arabicText && { kind: 'arabic', text: arabicText, size: 58 * base, minSize: 24, lineFactor: 1.6, color: theme.arabicColor, font: (size) => `${size}px ${arabicFont}` },
+        arabicText && { kind: 'arabic', text: arabicText, size: 58 * base, minSize: 24, lineFactor: PAUSE_MARKS.test(arabicText) ? 2 : 1.6, color: theme.arabicColor, font: (size) => `${size}px ${arabicFont}` },
         translitText && { kind: 'transliteration', text: translitText, size: 32 * base, minSize: 17, lineFactor: 1.46, color: theme.mutedColor, font: latin(500, 'italic ') },
         mealText && { kind: 'meal', text: `“${mealText}”`, size: 38 * base, minSize: 18, lineFactor: 1.46, color: theme.mealColor, font: latin(500) },
         noteText && { kind: 'note', text: noteText, size: 27 * base, minSize: 17, lineFactor: 1.45, color: theme.accentColor, font: latin(600) }
     ].filter(Boolean);
 
     const footerBase = height - pad - (isTall ? 84 : 52);
-    const usableTop = pad + (isTall ? 210 : 136);
-    const usableBottom = footerBase - 100 * zoom;
-    const textWidth = width - (width > 1200 ? 320 : 200);
-    const { laid, gaps, height: contentHeight, shortened } = layoutBlocks(ctx, blocks, textWidth, usableBottom - usableTop);
+    const usableTop = pad + (isTall ? 210 : isLinkPreview ? 92 : 136);
+    const usableBottom = isLinkPreview ? height - pad - 78 : footerBase - 100 * zoom;
+    const textWidth = width - (isLinkPreview ? 150 : width > 1200 ? 320 : 200);
+    const { laid, gaps, height: contentHeight, shortened } = layoutBlocks(ctx, blocks, textWidth, usableBottom - usableTop, isLinkPreview ? PREVIEW_MIN_SCALE : 0);
 
     let y = usableTop + Math.max(0, (usableBottom - usableTop - contentHeight) / 2);
     laid.forEach((block, i) => {
@@ -369,13 +380,17 @@ export function renderAyahShareCanvas(canvas, {
         y += gaps[i];
     });
 
-    drawFooter(ctx, theme, {
-        link: verseLink(surahNumber, ayahNumber),
-        credit: mealText ? `${mealAuthor} • Kuran Talebesi` : 'Kuran Talebesi',
-        centerX,
-        baseY: footerBase,
-        zoom
-    });
+    const credit = mealText ? `${mealAuthor} • Kuran Talebesi` : 'Kuran Talebesi';
+    if (isLinkPreview) {
+        // The chat app itself writes the address under the picture
+        ctx.direction = 'ltr';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = theme.mutedColor;
+        ctx.font = '600 25px Inter, system-ui, sans-serif';
+        ctx.fillText(credit, centerX, height - pad - 46);
+        return { shortened };
+    }
+    drawFooter(ctx, theme, { link: verseLink(surahNumber, ayahNumber), credit, centerX, baseY: footerBase, zoom });
     return { shortened };
 }
 

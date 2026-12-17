@@ -1,0 +1,5 @@
+Önizleme resimleri sunucuda çizilirken kullanılan yazı tipleri (yalnız gereken harfler ayrılmıştır).
+
+Amiri     Copyright 2010-2022 The Amiri Project Authors (https://github.com/aliftype/amiri), SIL OFL 1.1
+Inter     Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter), SIL OFL 1.1
+Susler    DejaVu Sans'tan iki süs işareti (https://dejavu-fonts.github.io/License.html)
