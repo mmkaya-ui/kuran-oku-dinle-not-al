@@ -292,16 +292,16 @@ test.describe('Düzeltilen hataların kalıcı testleri', () => {
     });
 
     test('18 · başka kârinin kayıtlarını değiştirecek indirme önce sorar', async ({ page }) => {
-        await open(page);
-        await page.evaluate(async () => {
+        // Put there at every start: Playwright's WebKit forgets stored files at a reload (Safari itself keeps them),
+        // and the app rightly drops recordings from its list that are no longer on the device
+        await page.addInitScript(() => {
             const url = 'https://download.quranicaudio.com/husari/36.mp3';
-            await (await caches.open('quran-audio-v2')).put(url, new Response('ses'));
+            caches.open('quran-audio-v2').then(cache => cache.put(url, new Response('ses')));
             localStorage.setItem('quran_offline_surahs_v1', JSON.stringify({
                 36: { surahNumber: 36, surahName: 'Yâsîn', reciterId: 6, reciterName: 'Husari', audioUrl: url, bytes: 5000, downloadedAt: 1 }
             }));
         });
-        await page.reload();
-        await expect(card(page, 1, 1)).toBeVisible();
+        await open(page);
         const menu = await openMenu(page);
         await menu.getByRole('button', { name: /^Çevrimdışı/ }).click();
         await menu.getByRole('button', { name: /Tüm Kur'an Ses/ }).click();
