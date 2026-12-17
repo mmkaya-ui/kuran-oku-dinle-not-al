@@ -137,7 +137,8 @@ async function mockFullBulkDownload(page) {
     });
 }
 
-async function setupMockRoutes(page) {
+/** verseMs: how long a verse lasts. Longer where a slow machine must still find the same verse playing. */
+async function setupMockRoutes(page, { verseMs = 1000 } = {}) {
     const state = { foreignFontRequests: [] };
     const surahList = buildAllSurahsList();
     const cors = { 'Access-Control-Allow-Origin': '*' };
@@ -229,12 +230,12 @@ async function setupMockRoutes(page) {
         const count = AYAH_COUNTS[sNum - 1] || 7;
         const timestamps = Array.from({ length: count }, (_, i) => ({
             verse_key: `${sNum}:${i + 1}`,
-            timestamp_from: i * 1000,
-            timestamp_to: (i + 1) * 1000,
+            timestamp_from: i * verseMs,
+            timestamp_to: (i + 1) * verseMs,
             segments: [
-                [1, i * 1000, i * 1000 + 320],
-                [2, i * 1000 + 320, i * 1000 + 650],
-                [3, i * 1000 + 650, i * 1000 + 980]
+                [1, i * verseMs, i * verseMs + 320],
+                [2, i * verseMs + 320, i * verseMs + 650],
+                [3, i * verseMs + 650, (i + 1) * verseMs - 20]
             ]
         }));
         await route.fulfill({
@@ -735,7 +736,7 @@ test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
             });
         }
 
-        await setupMockRoutes(page);
+        await setupMockRoutes(page, { verseMs: 12000 }); // the recording lasts 25 s: verses 1 and 2
         await page.goto('/#quran/2');
         await expect(page.locator('#quran-root h2', { hasText: 'Bakara' })).toBeVisible();
 
