@@ -350,4 +350,30 @@ test.describe('Düzeltilen hataların kalıcı testleri', () => {
         expect(up.gap).toBeLessThan(24);
         expect(up.opacity).toBe(1);
     });
+
+    test('telefonda dinlerken açılan başlık sekmelere basacak kadar açık kalır', async ({ page, context, browserName }) => {
+        test.skip(!isPhone(page), 'Başlık yalnızca telefonda gizlenir');
+        test.skip(browserName === 'webkit', 'WebKit test tarayıcısında ses çalınamıyor');
+        await mockApi(context, { surahSeconds: 286 }); // one second per verse: a new verse is followed every second
+        await open(page, '/#quran/2');
+        const header = page.locator('#quran-root > div > header');
+        await card(page, 2, 1).getByRole('button', { name: 'Dinle' }).click();
+        await expect(header).toHaveClass(/quran-header-hidden/, { timeout: 10000 });
+
+        const firstVerse = await player(page).innerText();
+        await expect(async () => { // like a finger: pull the page down until the header is there
+            await page.evaluate(() => {
+                const list = document.getElementById('main-scroll');
+                list.dispatchEvent(new Event('touchstart'));
+                list.scrollTop = Math.max(0, list.scrollTop - 60);
+            });
+            await expect(header).not.toHaveClass(/quran-header-hidden/, { timeout: 150 });
+        }).toPass({ timeout: 10000, intervals: [50] });
+        for (let i = 0; i < 25; i++) {
+            expect(await header.getAttribute('class')).not.toContain('quran-header-hidden');
+            await page.waitForTimeout(100);
+        }
+        expect(await player(page).innerText()).not.toBe(firstVerse); // verses did change meanwhile
+        await expect(header).toHaveClass(/quran-header-hidden/, { timeout: 10000 }); // and later it follows again
+    });
 });
