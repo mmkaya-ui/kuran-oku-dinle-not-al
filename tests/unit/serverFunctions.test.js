@@ -11,16 +11,21 @@ afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 describe('api/ayet: preview card of a shared verse', () => {
     it('shows verse, translation and picture, and opens the verse in the app', async () => {
-        vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ t: { diyanet: Array.from({ length: 286 }, (_, i) => `Meal "${i + 1}" <b>` ) } }), { headers: { 'content-type': 'application/json' } })));
+        vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ t: Object.fromEntries(['text', 'diyanet', 'yazir'].map(key => [key, Array.from({ length: 286 }, (_, i) => `${key} "${i + 1}" <b>`)])) }), { headers: { 'content-type': 'application/json' } })));
         const res = await call(ayetHandler, { query: { sure: '2', ayet: '255' }, headers: { host: 'kurantalebesi.org' } });
         expect(res.code).toBe(200);
         expect(fetch.mock.calls[0][0]).toBe('https://kurantalebesi.org/data/kuran/2.json');
         expect(res.body).toContain('<meta property="og:title" content="Bakara Suresi, 255. Ayet">');
-        expect(res.body).toContain('Meal &quot;255&quot; &lt;b&gt;');
+        expect(res.body).toContain('“diyanet &quot;255&quot; &lt;b&gt;” (Diyanet Vakfı Meali)');
         expect(res.body).not.toContain('<b>');
-        expect(res.body).toContain('https://kurantalebesi.org/og/2.jpg');
+        expect(res.body).toContain('<meta property="og:image" content="https://kurantalebesi.org/api/kart?sure=2&amp;ayet=255">');
         expect(res.body).toContain("location.replace('/#quran/2/255')");
         expect(res.headers['Cache-Control']).toContain('s-maxage=86400');
+
+        const chosen = await call(ayetHandler, { query: { sure: '2', ayet: '255', renk: 'ocean', meal: 'yazir' }, headers: { host: 'kurantalebesi.org' } });
+        expect(chosen.body).toContain('“yazir &quot;255&quot; &lt;b&gt;” (Elmalılı Hamdi Yazır Meali)');
+        expect(chosen.body).toContain('/api/kart?sure=2&amp;ayet=255&amp;renk=ocean&amp;meal=yazir">');
+        expect(chosen.body).toContain('<link rel="canonical" href="https://kurantalebesi.org/a/2/255">');
     });
 
     it('still works when the translation cannot be read', async () => {
@@ -39,8 +44,8 @@ describe('api/ayet: preview card of a shared verse', () => {
     });
 
     it('shortens long translations at a word', () => {
-        const page = buildPage({ surah: 2, ayah: 282, meal: 'kelime '.repeat(200) });
-        expect(/og:description" content="“([^”]*)”/.exec(page)[1]).toMatch(/^(kelime ?){10,28}…$/);
+        const page = buildPage({ surah: 2, ayah: 282, renk: 'emerald', meal: 'diyanet' }, 'kelime '.repeat(200));
+        expect(/og:description" content="“([^”]*)” \(/.exec(page)[1]).toMatch(/^(kelime ?){10,28}…$/);
     });
 });
 

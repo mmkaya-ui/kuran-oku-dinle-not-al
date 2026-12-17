@@ -145,6 +145,12 @@ test.describe('Ayet kartı', () => {
         await modal.getByRole('button', { name: 'Tıklanır Bağlantı' }).click();
         await expect.poll(() => page.evaluate(() => window.shared[1]?.url)).toBe('https://kurantalebesi.org/a/112/1');
 
+        // Another colour and translation: the preview in the chat shows the same
+        await modal.getByRole('button', { name: 'Gül Kurusu' }).click();
+        await modal.locator('#share-meal-select').selectOption('yazir');
+        await modal.getByRole('button', { name: 'Tıklanır Bağlantı' }).click();
+        await expect.poll(() => page.evaluate(() => window.shared[2]?.url)).toBe('https://kurantalebesi.org/a/112/1?renk=rose&meal=yazir');
+
         const download = page.waitForEvent('download');
         await modal.getByRole('button', { name: 'PNG İndir' }).click();
         expect((await download).suggestedFilename()).toBe('ihlas-1.png');

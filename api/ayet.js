@@ -3,8 +3,9 @@
  * Chat apps read the title, the translation and the picture from here and show a preview card;
  * people who click it go straight to the verse in the app.
  */
-import { AYAH_COUNTS, SURAH_NAMES_TR } from '../src/lib/surahParser.js';
-import { SITE_URL, verseLink } from '../src/lib/site.js';
+import { SURAH_NAMES_TR } from '../src/lib/surahParser.js';
+import { previewImage, verseLink } from '../src/lib/site.js';
+import { mealName, readRequest, readVerse } from './_ortak.js';
 
 const escapeHtml = (text) => String(text).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -13,21 +14,9 @@ const shorten = (text, max) => {
     return clean.length <= max ? clean : `${clean.slice(0, max).replace(/\s+\S*$/, '')}…`;
 };
 
-/** The translation from our own text files; a missing file only makes the preview plainer. */
-async function readMeal(host, surah, ayah) {
-    if (!/^[a-z0-9.-]+$/i.test(host || '')) return '';
-    try {
-        const res = await fetch(`https://${host}/data/kuran/${surah}.json`, { signal: AbortSignal.timeout(2500) });
-        if (!res.ok || !/json/.test(res.headers.get('content-type') || '')) return '';
-        return (await res.json())?.t?.diyanet?.[ayah - 1] || '';
-    } catch {
-        return '';
-    }
-}
-
-export function buildPage({ surah, ayah, meal }) {
+export function buildPage({ surah, ayah, renk, meal }, mealText) {
     const title = `${SURAH_NAMES_TR[surah - 1]} Suresi, ${ayah}. Ayet`;
-    const description = meal ? `“${shorten(meal, 190)}” (Diyanet Vakfı Meali)` : 'Ayeti okuyun, dinleyin, mealini ve tefsirini görün.';
+    const description = mealText ? `“${shorten(mealText, 190)}” (${mealName(meal)})` : 'Ayeti okuyun, dinleyin, mealini ve tefsirini görün.';
     const target = `/#quran/${surah}/${ayah}`;
     const meta = [
         ['property', 'og:type', 'article'],
@@ -35,11 +24,12 @@ export function buildPage({ surah, ayah, meal }) {
         ['property', 'og:locale', 'tr_TR'],
         ['property', 'og:title', title],
         ['property', 'og:description', description],
-        ['property', 'og:url', verseLink(surah, ayah)],
-        ['property', 'og:image', `${SITE_URL}/og/${surah}.jpg`],
+        ['property', 'og:url', verseLink(surah, ayah, { renk, meal })],
+        ['property', 'og:image', previewImage(surah, ayah, { renk, meal })],
+        ['property', 'og:image:type', 'image/jpeg'],
         ['property', 'og:image:width', '1200'],
         ['property', 'og:image:height', '630'],
-        ['property', 'og:image:alt', `${SURAH_NAMES_TR[surah - 1]} Suresi`],
+        ['property', 'og:image:alt', title],
         ['name', 'twitter:card', 'summary_large_image'],
         ['name', 'description', description]
     ].map(([kind, name, value]) => `    <meta ${kind}="${name}" content="${escapeHtml(value)}">`).join('\n');
@@ -63,15 +53,14 @@ ${meta}
 }
 
 export default async function handler(req, res) {
-    const surah = Number(req.query?.sure);
-    const ayah = Number(req.query?.ayet);
-    if (!Number.isInteger(surah) || !Number.isInteger(ayah) || !(ayah >= 1 && ayah <= (AYAH_COUNTS[surah - 1] || 0))) {
+    const request = readRequest(req.query);
+    if (!request) {
         res.setHeader('Location', '/');
         return res.status(302).end();
     }
-    const meal = await readMeal(req.headers.host, surah, ayah);
+    const mealText = (await readVerse(req.headers.host, request))?.meal || '';
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     // Without the translation (file not there yet) the plain answer is only kept for a short time
-    res.setHeader('Cache-Control', `public, max-age=0, s-maxage=${meal ? 86400 : 300}, stale-while-revalidate=${meal ? 604800 : 0}`);
-    return res.status(200).send(buildPage({ surah, ayah, meal }));
+    res.setHeader('Cache-Control', `public, max-age=0, s-maxage=${mealText ? 86400 : 300}, stale-while-revalidate=${mealText ? 604800 : 0}`);
+    return res.status(200).send(buildPage(request, mealText));
 }
