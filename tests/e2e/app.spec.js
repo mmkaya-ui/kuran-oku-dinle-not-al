@@ -791,6 +791,7 @@ test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
         // Scroll Reader down to 450px
         await page.evaluate(() => {
             const el = document.getElementById('main-scroll');
+            el.dispatchEvent(new Event('wheel')); // as a hand does it
             el.scrollTop = 450;
             el.dispatchEvent(new Event('scroll'));
         });
@@ -875,6 +876,7 @@ test.describe('Kuran Talebesi v3 — Full Multi-Platform E2E', () => {
         await page.waitForTimeout(120); // let double-rAF scroll restoration settle before manually scrolling
         await page.evaluate(() => {
             const el = document.getElementById('main-scroll');
+            el.dispatchEvent(new Event('wheel')); // as a hand does it
             el.scrollTop = 480;
             el.dispatchEvent(new Event('scroll'));
         });
