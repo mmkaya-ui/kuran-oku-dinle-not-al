@@ -737,6 +737,27 @@ test.describe('Düzeltilen hataların kalıcı testleri', () => {
             await expect.poll(() => topVerse(page)).toBe(reading);
         });
 
+        test('geri tuşunun adres haberi geç gelse de sonuçlar açık kalır (yavaş iPhone)', async ({ page }) => {
+            await page.addInitScript(() => { // "hashchange" arrives long after "popstate"
+                window.addEventListener('hashchange', (e) => {
+                    if (e.late) return;
+                    e.stopImmediatePropagation();
+                    setTimeout(() => window.dispatchEvent(Object.assign(new Event('hashchange'), { late: true })), 300);
+                }, true);
+            });
+            await open(page, '/#quran/2');
+            await searchFor(page, 'sabır');
+            await page.evaluate(() => {
+                [...document.querySelectorAll('#main-scroll button[aria-label*="surede gör"]')].filter(b => b.offsetParent)[1].click();
+            });
+            await expect(page.getByTestId('search-results-heading')).toHaveCount(0);
+            await expect(title(page)).toContainText('Fâtiha');
+            await page.goBack();
+            await expect(page.getByTestId('search-results-heading')).toBeVisible();
+            await page.waitForTimeout(1000);
+            await expect(page.getByTestId('search-results-heading')).toBeVisible();
+        });
+
         test('arama sonucundan açılan ayetten geri tuşu sonuçlara, oradan okunan yere döner', async ({ page }) => {
             await open(page, '/#quran/2');
             await inMiddle(page);

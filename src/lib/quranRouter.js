@@ -153,14 +153,14 @@ export function initQuranRouter() {
         window.__pendingQuranRoute = initialRoute;
     }
 
-    let _popstateJustFired = false;
+    // Every change of the address is reported twice: first "popstate", then "hashchange", on a slow phone long after it.
+    // The second one is only for an address that the first has not dealt with
+    let handledHash = null;
     window.addEventListener('popstate', (event) => {
+        handledHash = window.location.hash;
         if (window.__overlayRegistry?.consumePopstate()) {
             return;
         }
-
-        _popstateJustFired = true;
-        setTimeout(() => { _popstateJustFired = false; }, 50);
 
         const state = event.state;
         const route = parseQuranHash();
@@ -181,7 +181,7 @@ export function initQuranRouter() {
     });
 
     window.addEventListener('hashchange', () => {
-        if (_popstateJustFired) return;
+        if (window.location.hash === handledHash) return;
         const route = parseQuranHash();
         window.dispatchQuranNavigation?.({
             quran: true,
