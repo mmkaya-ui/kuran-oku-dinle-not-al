@@ -312,7 +312,17 @@ export const QuranDataProvider = ({ children }) => {
 
     // Independent scroll position memory per view (Reader / Search / Notes / Lists / Playlist)
     const viewModeRef = useRef(viewMode);
-    viewModeRef.current = viewMode;
+    // The view that stands at its place. None while one is being put back there: scroll events are then late news of the
+    // view that was left (Safari reports them up to half a second later)
+    const placedViewRef = useRef(null);
+    if (viewModeRef.current !== viewMode) {
+        // Last look at the view that is being left, while it is still on the screen: its own last event may still be on its way
+        const left = viewModeRef.current;
+        const main = document.getElementById('main-scroll');
+        if (main && placedViewRef.current === left) scrollPositionsRef.current[left] = main.scrollTop;
+        placedViewRef.current = null;
+        viewModeRef.current = viewMode;
+    }
     const lastNonSearchViewRef = useRef('reader');
     if (viewMode !== 'search') lastNonSearchViewRef.current = viewMode;
     useEffect(() => {
@@ -327,27 +337,21 @@ export const QuranDataProvider = ({ children }) => {
         if (leftOnTheWayTo) clearJumpScrollTimers();
         let cancelled = false;
         let timerId = null;
-        // Until this view is back at its place, scroll events are late news of the view that was left (Safari reports them
-        // up to half a second later): they must not be noted as the place of this one
-        let isPlaced = false;
-        const placed = () => {
-            if (!isPlaced) scrollPositionsRef.current[viewMode] = mainScroll.scrollTop;
-            isPlaced = true;
-        };
+        const placed = () => { placedViewRef.current = viewMode; };
         const stopRestore = () => { cancelled = true; clearTimeout(timerId); };
         let stopWaiting = () => {};
 
         if (!isJumping()) {
-            stopWaiting = onFirstGesture(() => { stopRestore(); isPlaced = true; }, { anywhere: true });
+            stopWaiting = onFirstGesture(() => { stopRestore(); placed(); }, { anywhere: true });
             let attempts = 0;
             // A smooth scroll of the view that was just left carries on in this one (Safari): then stay for a second
             let holdsLeft = isGlideUnderWay() ? 10 : 0;
             const restoreScroll = () => {
                 if (cancelled) return;
-                if (isJumping()) { isPlaced = true; return; }
+                if (isJumping()) { placed(); return; }
                 const el = leftOnTheWayTo && findVisibleAyahElement(leftOnTheWayTo.target.number);
                 if (el && leftOnTheWayTo.offset !== null) {
-                    isPlaced = true;
+                    placed();
                     stopHoldRef.current = holdCard({ number: leftOnTheWayTo.target.number, offset: leftOnTheWayTo.offset }, findVisibleAyahElement);
                     return;
                 }
@@ -369,16 +373,16 @@ export const QuranDataProvider = ({ children }) => {
                     }
                 }
                 if (attempts++ < 40) timerId = setTimeout(restoreScroll, 40);
-                else isPlaced = true;
+                else placed();
             };
             if (savedScroll > 0 || leftOnTheWayTo) requestAnimationFrame(restoreScroll);
             else restoreScroll();
         } else {
-            isPlaced = true;
+            placed();
         }
 
         const handleScroll = () => {
-            if (isPlaced && viewModeRef.current === viewMode) scrollPositionsRef.current[viewMode] = mainScroll.scrollTop;
+            if (placedViewRef.current === viewMode) scrollPositionsRef.current[viewMode] = mainScroll.scrollTop;
         };
         mainScroll.addEventListener('scroll', handleScroll, { passive: true });
         return () => {
@@ -542,7 +546,7 @@ export const QuranDataProvider = ({ children }) => {
                 else setViewMode('reader');
                 openJumpRef.current = null;
                 scrollPositionsRef.current.reader = 0;
-                scrollMainTo(0, { behavior: 'auto' });
+                if (viewModeRef.current === 'reader') scrollMainTo(0, { behavior: 'auto' }); // else the list or note left now would lose its place
             }
             if (autoPlay) audioHooksRef.current.playAyah?.(ayahsRef.current[0], { automatic: autoPlay.automatic, isAdvance: true });
             return;

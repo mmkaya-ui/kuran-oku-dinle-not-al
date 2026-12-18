@@ -579,6 +579,29 @@ test.describe('Düzeltilen hataların kalıcı testleri', () => {
             }).toPass({ timeout: 10000, intervals: [50] });
         });
 
+        test('kaydırıp hemen sekme değiştirince ve menüden açık sureye gidince liste yerini korur', async ({ page }) => {
+            await seed(page);
+            await open(page, '/#quran/2');
+            await openList(page);
+            await inMiddle(page);
+            await page.evaluate(() => {
+                const list = document.getElementById('main-scroll');
+                list.dispatchEvent(new Event('touchstart'));
+                list.scrollTop = 2600;
+                [...document.querySelectorAll('#quran-root header button')].find(b => b.offsetParent && b.innerText.trim() === "Kur'an").click();
+            });
+            await expect(title(page)).toContainText('Bakara');
+            await press(page, /Listelerim/);
+            await expect.poll(() => place(page)).toBe(2600);
+
+            if (isPhone(page)) return; // there the menu is on the reading page only
+            const menu = await openMenuAnywhere(page);
+            await menu.getByRole('button', { name: /Bakara/ }).first().click();
+            await expect(title(page)).toContainText('Bakara');
+            await press(page, /Listelerim/);
+            await expect.poll(() => place(page)).toBe(2600);
+        });
+
         for (const withEnter of [false, true]) {
             test(`arama kutusu doluyken de üst çubuk kaydırınca saklanır (${withEnter ? 'Ara tuşuyla' : 'yazınca'})`, async ({ page, browserName }) => {
                 test.skip(!isPhone(page), 'Başlık yalnızca telefonda gizlenir');
