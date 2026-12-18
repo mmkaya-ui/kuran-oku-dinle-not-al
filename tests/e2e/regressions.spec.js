@@ -564,6 +564,19 @@ test.describe('Düzeltilen hataların kalıcı testleri', () => {
             await searchBox(page).press('Enter');
             const header = page.locator('#quran-root > div > header');
             await expect(card(page, 18, 25)).toHaveAttribute('data-just-opened', '');
+            await page.waitForTimeout(1200);
+            await searchBox(page).fill('bakara 40'); // the next search while the page is still on its way
+            await searchBox(page).press('Enter');
+            await expect(title(page)).toContainText('Bakara');
+            for (const end = Date.now() + 3000; Date.now() < end;) {
+                expect(await header.getAttribute('class')).not.toContain('quran-header-hidden');
+                await page.waitForTimeout(50);
+            }
+            await expect.poll(() => visibleOnScreen(card(page, 2, 40))).toBe(true);
+            await page.waitForTimeout(1500);
+            await searchBox(page).fill('kehf 25');
+            await searchBox(page).press('Enter');
+            await expect(card(page, 18, 25)).toHaveAttribute('data-just-opened', '');
             for (const end = Date.now() + 3800; Date.now() < end;) {
                 expect(await header.getAttribute('class')).not.toContain('quran-header-hidden');
                 await page.waitForTimeout(100);

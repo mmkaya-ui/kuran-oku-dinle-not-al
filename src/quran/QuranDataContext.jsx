@@ -41,7 +41,7 @@ import {
 } from './textSource.js';
 import { fetchSurahWordByWord } from './wordByWord.js';
 import { holdCard, onFirstGesture, readingPlaceOf, rememberReadingPlace, topCard } from './readingPlace.js';
-import { isGlideUnderWay, markOpenedAyah, scrollMainTo, scrollToAyahElement } from './scrollUtils.js';
+import { isGlideUnderWay, markOpenedAyah, resetMainScroll, scrollMainTo, scrollToAyahElement } from './scrollUtils.js';
 
 const SEARCH_OVERLAY_ID = 'search-view';
 
@@ -300,9 +300,9 @@ export const QuranDataProvider = ({ children }) => {
     // Reset reader scroll memory only when the surah actually changes
     useEffect(() => {
         scrollPositionsRef.current.reader = 0;
-        if (viewModeRef.current !== 'reader' || jumpTargetRef.current || jumpScrollTimersRef.current.size > 0) return;
-        // A smooth scroll still on its way to a verse of the previous surah would carry on in this one (Safari)
-        document.getElementById('main-scroll')?.scrollTo({ top: 0, behavior: 'instant' });
+        // A smooth scroll still on its way to a verse of the previous surah would carry on in this one, even when this
+        // one is about to be opened at a verse too
+        if (viewModeRef.current === 'reader' && jumpScrollTimersRef.current.size === 0) resetMainScroll();
     }, [activeSurah?.number]);
 
     // Opening a DIFFERENT playlist / collection always starts from the top

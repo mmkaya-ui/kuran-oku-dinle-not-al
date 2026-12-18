@@ -264,6 +264,12 @@ export function scrollMainTo(top, { behavior = 'auto', guardMs } = {}) {
     return true;
 }
 
+/** To the top at once, ending a smooth scroll that is still on its way to a verse of what was shown before. */
+export function resetMainScroll() {
+    const mainScroll = document.getElementById('main-scroll');
+    if (mainScroll) scrollContainer(mainScroll, 0, 'auto');
+}
+
 /** Scrolls and notes where to, so that the scroll events that follow are not taken for the reader's own scrolling. */
 function scrollContainer(container, top, behavior) {
     const goal = Math.max(0, Math.min(top, container.scrollHeight - container.clientHeight));
