@@ -3,7 +3,7 @@ import ReactDOM from 'react-dom/client';
 import { QuranProvider, useQuranPrefs, useQuranToast, useQuranData, useQuranAudio } from './QuranContext.jsx';
 import { FOCUS_SEARCH_EVENT } from '../lib/quranRouter.js';
 import { HEADER_COLORS, UI_SCALES, safeStorage } from './constants.js';
-import { isMobileViewport, registerMobileHeaderHandler } from './scrollUtils.js';
+import { isMobileViewport, registerMobileHeaderHandler, scrollMainTo } from './scrollUtils.js';
 import { useModalBackHandler } from './useModalBackHandler.js';
 import ErrorBoundary, { ChunkErrorBoundary } from './components/ErrorBoundary.jsx';
 import SurahSidebar from './components/SurahSidebar.jsx';
@@ -183,6 +183,23 @@ const AppContainer = () => {
     }, [isHeaderPinned]);
 
     useEffect(() => registerMobileHeaderHandler(setMobileHeaderHidden), [setMobileHeaderHidden]);
+
+    // Dragging the page means: done typing, now reading. The search box lets go of the keyboard (its text stays),
+    // otherwise it would hold the header on the screen until the box is emptied
+    useEffect(() => {
+        const mainScroll = document.getElementById('main-scroll');
+        if (!mainScroll) return;
+        const onDrag = () => {
+            const box = document.activeElement;
+            if (!isMobileViewport() || !box?.matches?.('[data-search-box]')) return;
+            clearTimeout(blurTimerRef.current);
+            box.blur();
+            clearTimeout(blurTimerRef.current);
+            setSearchFocused(false);
+        };
+        mainScroll.addEventListener('touchmove', onDrag, { passive: true });
+        return () => mainScroll.removeEventListener('touchmove', onDrag);
+    }, []);
 
     // Pressing something outside the header (Dinle, Sonraki ayet...) means: done with the tabs, back to listening
     useEffect(() => {
@@ -433,7 +450,7 @@ const AppContainer = () => {
                                         type="button"
                                         onClick={() => {
                                             setMobileHeaderHidden(false, { graceMs: 0 });
-                                            if (viewMode === 'reader') document.getElementById('main-scroll')?.scrollTo({ top: 0, behavior: 'smooth' });
+                                            if (viewMode === 'reader') scrollMainTo(0, { behavior: 'smooth' });
                                             else navigate('reader');
                                         }}
                                         title={viewMode === 'reader' ? 'En üste çık' : 'Okuma görünümüne dön'}
@@ -505,6 +522,7 @@ const AppContainer = () => {
                                 clearTimeout(searchTimerRef.current);
                                 searchTimerRef.current = null;
                                 setSearchFocused(false);
+                                if (isMobileViewport()) searchInputRef.current?.blur(); // the keyboard makes room for what was found
                                 if (searchInput.trim().length >= 1) runSearchQuery(searchInput, { isSubmit: true });
                             }}
                             className="relative group flex-1"
@@ -550,6 +568,7 @@ const AppContainer = () => {
                                     }
                                 }}
                                 ref={searchInputRef}
+                                data-search-box=""
                                 aria-label="Ayet, sure, cüz veya sayfa ara"
                                 className="w-full p-2 pl-9 pr-10 rounded-lg text-sm text-gray-800 bg-white dark:bg-black dark:text-white border-0 focus:ring-2 focus:ring-emerald-400 shadow-sm dark:border dark:border-neutral-700"
                             />
@@ -648,7 +667,7 @@ const AppContainer = () => {
                             aria-current={viewMode === 'reader' ? 'page' : undefined}
                             onClick={() => {
                                 setMobileHeaderHidden(false, { graceMs: 0 });
-                                if (viewMode === 'reader') document.getElementById('main-scroll')?.scrollTo({ top: 0, behavior: 'smooth' });
+                                if (viewMode === 'reader') scrollMainTo(0, { behavior: 'smooth' });
                                 else navigate('reader');
                             }}
                             className={`flex-1 py-2 min-h-[2.25rem] px-2 rounded-lg text-[0.8125rem] sm:text-sm font-semibold transition-colors flex items-center justify-center gap-1.5 ${viewMode === 'reader' ? 'bg-white text-emerald-800 shadow-sm' : 'text-emerald-100 hover:bg-emerald-600'}`}
@@ -659,8 +678,10 @@ const AppContainer = () => {
                             aria-current={viewMode === 'my_notes' ? 'page' : undefined}
                             onClick={() => {
                                 setMobileHeaderHidden(false, { graceMs: 0 });
-                                if (viewMode === 'my_notes') document.getElementById('main-scroll')?.scrollTo({ top: 0, behavior: 'smooth' });
-                                else navigate('my_notes');
+                                if (viewMode === 'my_notes') {
+                                    window.dispatchEvent(new Event('quran_notes_home'));
+                                    scrollMainTo(0, { behavior: 'smooth' });
+                                } else navigate('my_notes');
                             }}
                             className={`flex-1 py-2 min-h-[2.25rem] px-2 rounded-lg text-[0.8125rem] sm:text-sm font-semibold transition-colors flex items-center justify-center gap-1.5 ${viewMode === 'my_notes' ? 'bg-white text-emerald-800 shadow-sm' : 'text-emerald-100 hover:bg-emerald-600'}`}
                         >
@@ -671,7 +692,7 @@ const AppContainer = () => {
                             onClick={() => {
                                 setMobileHeaderHidden(false, { graceMs: 0 });
                                 if (viewMode === 'playlists_list') {
-                                    document.getElementById('main-scroll')?.scrollTo({ top: 0, behavior: 'smooth' });
+                                    scrollMainTo(0, { behavior: 'smooth' });
                                 } else if (viewMode === 'playlist_view') {
                                     closePlaylist();
                                 } else if (activePlaylist) {

@@ -7,7 +7,7 @@
  * `visibilitychange` / `pagehide` flush guarantees.
  */
 import { useSyncExternalStore } from 'react';
-import { notes as dbNotes } from '../lib/storage.js';
+import { migrateFromLocalStorage, notes as dbNotes } from '../lib/storage.js';
 import { withTimeout } from '../lib/net.js';
 import { publish, subscribeTabSync } from '../lib/tabSync.js';
 
@@ -131,7 +131,9 @@ let loadAttempt = 0;
 export const ensureNotesLoaded = () => {
     if (loaded) return Promise.resolve(notesMap);
     if (loadPromise) return loadPromise;
-    loadPromise = withTimeout(dbNotes.getAll(), 8000) // a hanging database is retried, then reported
+    // Notes of a very old version are moved into the database first, otherwise the ones still on their way stay unseen
+    const readAll = migrateFromLocalStorage().catch(() => {}).then(() => dbNotes.getAll());
+    loadPromise = withTimeout(readAll, 8000) // a hanging database is retried, then reported
         .then((all) => {
             const next = new Map();
             if (Array.isArray(all)) {

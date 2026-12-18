@@ -487,6 +487,7 @@ test.describe('Playback Recovery, 6-Reciter Word Sync, Turkish WBW & Search Stre
     });
 
     test('Realistic 6-Reciter Word-by-Word Highlight Sync + Leading ۞, يَا Alignment & 100% Turkish WBW', async ({ page, browserName }) => {
+        test.slow(true, 'Uzun test');
         await setupStressMocks(page, browserName);
         await page.goto('/#quran/18');
         await expect(page.getByRole('heading', { name: 'Kehf', exact: true })).toBeVisible({ timeout: 15000 });
@@ -542,40 +543,61 @@ test.describe('Playback Recovery, 6-Reciter Word Sync, Turkish WBW & Search Stre
 
         // Measured inside the page against the voice itself: which words were lit while the voice was between `from` and `to`?
         // (Looking from outside is too slow on a busy machine, because the sound keeps playing meanwhile.)
+        // A machine that draws only a picture or two during that moment sees too little: then it is played slower.
         const expectWordDuring = async (from, to, wordIndex) => {
+            let speed = 1;
             await expect(async () => {
-                const seen = await page.evaluate(async ({ from: start, to: end }) => {
+                const { seen, pictures } = await page.evaluate(async ({ from: start, to: end, speed: rate }) => {
                     const audio = document.querySelector('body > audio');
+                    audio.playbackRate = rate;
                     for (let i = 0; i < 40 && (audio.readyState < 1 || audio.seeking); i++) await new Promise(r => setTimeout(r, 50));
                     audio.currentTime = start;
                     audio.dispatchEvent(new Event('timeupdate'));
                     const words = new Set();
-                    const giveUp = performance.now() + 2000;
+                    let drawn = 0;
+                    const giveUp = performance.now() + 2000 / rate;
                     while (performance.now() < giveUp && audio.currentTime < end) {
                         await new Promise(r => requestAnimationFrame(r));
-                        if (audio.currentTime < end) words.add(document.querySelector('#ayah-2142 [data-word-active="true"]')?.dataset.wordIndex || '-');
+                        if (audio.currentTime >= end) break;
+                        drawn += 1;
+                        words.add(document.querySelector('#ayah-2142 [data-word-active="true"]')?.dataset.wordIndex || '-');
                     }
-                    return [...words];
-                }, { from, to });
+                    audio.playbackRate = 1;
+                    return { seen: [...words], pictures: drawn };
+                }, { from, to, speed });
+                if (pictures < 8) speed = Math.max(0.1, speed / 2);
                 expect(seen).toContain(wordIndex);
-            }).toPass({ timeout: 10000 });
+            }).toPass({ timeout: 25000 });
         };
 
         // Test Afasi (Reciter 7): early word #1 of Ayah 2 at 0.700s MUST switch Ayah 2 + highlight Word #1 at 0.760s (NOT delayed until 1.000s!)
         await expectWordDuring(0.76, 1.24, '1');
         await expect(playerRegion).toContainText('Kehf 2/110 Ayet', { timeout: 5000 });
 
-        // Zero early transition check at real 1.0x speed: 70ms BEFORE word #2 starts (1.250s -> set 1.180s, wait 2 RAF frames ~32ms -> ~1.212s < 1.250s), word #1 MUST STILL be active!
-        const wordBeforeBoundary = await page.evaluate(async () => {
-            const audio = document.querySelector('body > audio');
-            audio.currentTime = 1.18;
-            await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-            const activeEl = document.querySelector('#ayah-2142 [data-word-active="true"]');
-            return { idx: activeEl?.getAttribute('data-word-index') || null, t: audio.currentTime };
-        });
-        if (wordBeforeBoundary.t < 1.25) {
-            expect(wordBeforeBoundary.idx).toBe('1');
-        }
+        // Zero early transition check: from 70ms BEFORE word #2 starts (1.180s) until it starts (1.250s), word #1 MUST STILL be active!
+        // At real 1.0x speed; slower only where the machine draws fewer than three pictures in those 70ms.
+        let boundarySpeed = 1;
+        await expect(async () => {
+            const lit = await page.evaluate(async (rate) => {
+                const audio = document.querySelector('body > audio');
+                audio.playbackRate = rate;
+                audio.currentTime = 1.18;
+                for (let i = 0; i < 40 && audio.seeking; i++) await new Promise(r => setTimeout(r, 10));
+                const words = [];
+                const giveUp = performance.now() + 2000;
+                while (performance.now() < giveUp) {
+                    await new Promise(r => requestAnimationFrame(r));
+                    const word = document.querySelector('#ayah-2142 [data-word-active="true"]')?.getAttribute('data-word-index') || null;
+                    if (audio.currentTime >= 1.25) break;
+                    words.push(word);
+                }
+                audio.playbackRate = 1;
+                return words;
+            }, boundarySpeed);
+            if (lit.length < 3) boundarySpeed = Math.max(0.1, boundarySpeed / 2);
+            expect(lit.length).toBeGreaterThanOrEqual(3);
+            expect(lit.at(-1)).toBe('1');
+        }).toPass({ timeout: 20000 });
 
         // Exact transition check: 15ms AFTER word #2 starts (1.265s), word #2 MUST be active immediately!
         await expectWordDuring(1.265, 1.6, '2');

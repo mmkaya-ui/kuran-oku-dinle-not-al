@@ -14,7 +14,7 @@ import {
     parseSurahAyahCoord
 } from '../constants.js';
 import { formatBytes } from '../offlineManager.js';
-import { clearProgrammaticScroll, isProgrammaticScrollActive, markProgrammaticScroll, markUserManualScroll, scrollToAyahElement } from '../scrollUtils.js';
+import { clearProgrammaticScroll, isGliding, isProgrammaticScrollActive, markProgrammaticScroll, markUserManualScroll, scrollToAyahElement, takeJumpLanding } from '../scrollUtils.js';
 import { TAJWEED_LEGEND } from '../tajweedParser.js';
 import AyahCard from './AyahCard.jsx';
 import DataCareStrip from './DataCareStrip.jsx';
@@ -60,12 +60,16 @@ const MainContent = ({ onOpenMobileSidebar, mobileHeaderHidden = false, setMobil
         searching, handleSearch, exitSearch, jumpToSurahAyah, currentSearchTerm, searchTerms,
         allSearchMatches, searchSurahFilter, setSearchSurahFilter, searchSuggestions,
         rawMatches, detailedResults, loadMoreSearchResults,
-        loading, loadingText, fetchError, activePlaylist, closePlaylist, setPlaylists, renamePlaylist,
+        loading: surahLoading, loadingText, fetchError: surahError, activePlaylist, closePlaylist, setPlaylists, renamePlaylist,
         selectedAyahs, setSelectedAyahs, bookmark, ribbons, clearRibbonBookmark, fetchSurah, surahs, sortedSurahs,
-        displayLimit, setDisplayLimit, playlistLimit, setPlaylistLimit, jumpTargetRef, skipDisplayResetRef, scrollPositionsRef,
+        displayLimit, setDisplayLimit, playlistLimit, setPlaylistLimit, jumpTargetRef, skipDisplayResetRef, scrollPositionsRef, keepPlaceRef,
         currentMushafPage, goToNextPage, goToPrevPage
     } = useQuranData();
     const { activeAyah, isPlaying, playAyah, closePlayer, playbackContextRef, playbackPlaylistRef, autoScrollEnabled, activeReciter } = useQuranAudio();
+
+    // A surah that is still loading, or failed to, concerns the reader alone: lists and notes stay on the screen
+    const loading = surahLoading && viewMode === 'reader';
+    const fetchError = viewMode === 'reader' ? surahError : null;
 
     const [playlistSearchQuery, setPlaylistSearchQuery] = useState('');
     const [renamingPlaylist, setRenamingPlaylist] = useState(false);
@@ -113,7 +117,16 @@ const MainContent = ({ onOpenMobileSidebar, mobileHeaderHidden = false, setMobil
             const maxScroll = Math.max(0, mainScroll.scrollHeight - mainScroll.clientHeight);
             const y = Math.max(0, Math.min(mainScroll.scrollTop, maxScroll));
 
-            if (isProgrammaticScrollActive()) {
+            // Count only from where the app itself jumped to, however late the browser reports that jump
+            const landing = takeJumpLanding();
+            if (landing !== null) {
+                lastScrollY.current = landing;
+                anchorYRef.current = landing;
+                lastDirRef.current = 0;
+            }
+
+            const gliding = isGliding(y);
+            if (gliding || isProgrammaticScrollActive()) {
                 lastScrollY.current = y;
                 anchorYRef.current = y;
                 prevMaxScrollRef.current = maxScroll;
@@ -183,7 +196,20 @@ const MainContent = ({ onOpenMobileSidebar, mobileHeaderHidden = false, setMobil
         };
     }, [setMobileHeaderHidden, ignoreHeaderScrollUntilRef]);
 
-    useEffect(() => { lastScrolledAyah.current = null; }, [activeSurah?.number]);
+    // A newly opened surah starts at its beginning (or where Back returns to), not at the verse that was looked at last.
+    // Only a running recitation is followed there
+    const isPlaceKept = () => {
+        const kept = keepPlaceRef.current;
+        if (!kept) return false;
+        const active = activeAyah?.number ?? null;
+        if (kept.ayah === undefined) kept.ayah = active;
+        if (kept.ayah === active) return true;
+        keepPlaceRef.current = null; // the recitation went on to another verse: it is followed again
+        return false;
+    };
+    useEffect(() => {
+        lastScrolledAyah.current = isPlaying && !isPlaceKept() ? null : (activeAyah?.number ?? null);
+    }, [activeSurah?.number]);
 
     // Filter items inside the opened playlist / collection (instant local search: Surah, Ayah, 6 meals, okunuş, harekesiz Arapça)
     const filteredPlaylistItems = useMemo(() => {
@@ -238,6 +264,10 @@ const MainContent = ({ onOpenMobileSidebar, mobileHeaderHidden = false, setMobil
             return;
         }
         if (viewMode === 'reader' && Number(activeAyah.surahNumber) !== Number(activeSurah?.number)) {
+            lastScrolledAyah.current = activeAyah.number;
+            return;
+        }
+        if (viewMode === 'reader' && isPlaceKept()) {
             lastScrolledAyah.current = activeAyah.number;
             return;
         }
@@ -856,6 +886,7 @@ const MainContent = ({ onOpenMobileSidebar, mobileHeaderHidden = false, setMobil
                                             <input
                                                 type="text"
                                                 data-testid="playlist-search-input"
+                                                data-search-box=""
                                                 aria-label="Liste içinde ara"
                                                 placeholder="Liste içinde ara... (Sure, ayet no, kelime, okunuş veya Arapça)"
                                                 value={playlistSearchQuery}

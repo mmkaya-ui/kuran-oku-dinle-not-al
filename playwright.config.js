@@ -44,6 +44,9 @@ export default defineConfig({
         },
         {
             name: 'ios-iphone17',
+            // GitHub's machines have no graphics card: the three times finer iPhone picture takes them up to half a second
+            timeout: 180000,
+            expect: { timeout: 20000 },
             use: {
                 ...devices['iPhone 17 Pro']
             }

@@ -40,7 +40,8 @@ import {
     fetchVerseText
 } from './textSource.js';
 import { fetchSurahWordByWord } from './wordByWord.js';
-import { scrollMainTo, scrollToAyahElement } from './scrollUtils.js';
+import { holdCard, onFirstGesture, readingPlaceOf, rememberReadingPlace, topCard } from './readingPlace.js';
+import { isGlideUnderWay, markOpenedAyah, resetMainScroll, scrollMainTo, scrollToAyahElement } from './scrollUtils.js';
 
 const SEARCH_OVERLAY_ID = 'search-view';
 
@@ -173,6 +174,12 @@ export const QuranDataProvider = ({ children }) => {
     const lastSearchDetailsSigRef = useRef('');
     const wbwOrderRef = useRef([]);
     const jumpScrollTimersRef = useRef(new Set());
+    // The verse the reader is on its way to: { target, offset, interrupted }. Leaving the reader meanwhile interrupts it,
+    // and the reader then opens at that verse next time instead of somewhere on the way
+    const openJumpRef = useRef(null);
+    const stopHoldRef = useRef(() => {}); // ends putting a verse back where it stood
+    // Set by Back, which returns to a place: { ayah } = the verse that was the active one then. It is not scrolled to
+    const keepPlaceRef = useRef(null);
     const scrollPositionsRef = useRef({ reader: 0, search: 0, my_notes: 0, playlists_list: 0, playlist_view: 0 });
     const expandedTafsirsRef = useRef(new Set());
     const expandedNotesRef = useRef(new Set());
@@ -192,11 +199,22 @@ export const QuranDataProvider = ({ children }) => {
     const clearJumpScrollTimers = useCallback(() => {
         jumpScrollTimersRef.current.forEach(id => clearTimeout(id));
         jumpScrollTimersRef.current.clear();
+        openJumpRef.current = null;
+        stopHoldRef.current();
     }, []);
 
-    const scheduleJumpScroll = useCallback((target, { shouldPlay = false, initialDelayMs = 120, retryDelayMs = 80, setActiveEvenIfPlaying = false } = {}) => {
+    // With `offset` it is no jump to a verse but the return to a place: the verse stands exactly where it stood
+    const scheduleJumpScroll = useCallback((target, { shouldPlay = false, initialDelayMs = 120, retryDelayMs = 80, setActiveEvenIfPlaying = false, offset = null } = {}) => {
         clearJumpScrollTimers();
         if (!target) return;
+        const jump = { target, offset, interrupted: false };
+        openJumpRef.current = jump;
+        if (offset === null) keepPlaceRef.current = null;
+        let stopWaiting = () => {};
+        const arrived = () => {
+            stopWaiting();
+            if (openJumpRef.current === jump) openJumpRef.current = null;
+        };
         const schedule = (fn, ms) => {
             const id = setTimeout(() => {
                 jumpScrollTimersRef.current.delete(id);
@@ -207,29 +225,43 @@ export const QuranDataProvider = ({ children }) => {
         };
         schedule(() => {
             if (target.page) setActivePageNumber(Number(target.page));
-            const userAlreadyPlaying = !shouldPlay && !setActiveEvenIfPlaying && audioHooksRef.current.isUserPlaying?.();
-            if (!userAlreadyPlaying) {
+            const isReturn = offset !== null;
+            const userAlreadyPlaying = !isReturn && !shouldPlay && !setActiveEvenIfPlaying && audioHooksRef.current.isUserPlaying?.();
+            if (!userAlreadyPlaying && !isReturn) {
                 audioHooksRef.current.setActiveAyah?.(target);
             }
             if (shouldPlay) {
                 audioHooksRef.current.playAyah?.(target, { forcePlay: true, automatic: true, isAdvance: true });
             }
             // Don't hijack scroll if the user already started manual playback during the delay
-            if (userAlreadyPlaying) return;
+            if (userAlreadyPlaying) { arrived(); return; }
             let attempts = 0;
             const tryScroll = () => {
+                if (viewModeRef.current !== 'reader') { jump.interrupted = true; return; } // never scroll another view
                 const el = findVisibleAyahElement(target.number);
+                if (el && isReturn) {
+                    arrived();
+                    stopHoldRef.current = holdCard({ number: target.number, offset }, findVisibleAyahElement);
+                    return;
+                }
                 if (el) {
                     const mainScroll = document.getElementById('main-scroll');
                     const alreadyAtTopForFirstAyah = Number(target.numberInSurah) === 1 && (!mainScroll || mainScroll.scrollTop < 80);
-                    if (!alreadyAtTopForFirstAyah) {
-                        scrollToAyahElement(el, { behavior: 'smooth', isAutoFollow: !!shouldPlay });
-                    }
-                    el.classList.add('ring-2', 'ring-amber-400');
-                    schedule(() => { if (el.isConnected) el.classList.remove('ring-2', 'ring-amber-400'); }, 2200);
+                    const goal = alreadyAtTopForFirstAyah ? null : scrollToAyahElement(el, { behavior: 'smooth', isAutoFollow: !!shouldPlay });
+                    markOpenedAyah(el);
+                    // On a slow phone the smooth scroll takes its time: on the way until the place is really reached
+                    stopWaiting = onFirstGesture(() => { if (!jump.interrupted) arrived(); });
+                    let looks = 0;
+                    const lookAround = () => {
+                        if (jump.interrupted) return;
+                        if (goal === null || Math.abs(mainScroll.scrollTop - goal) < 60 || ++looks > 20) arrived();
+                        else schedule(lookAround, 250);
+                    };
+                    schedule(lookAround, 500);
                     return;
                 }
                 if (++attempts < 12) schedule(tryScroll, retryDelayMs);
+                else arrived();
             };
             tryScroll();
         }, initialDelayMs);
@@ -268,6 +300,9 @@ export const QuranDataProvider = ({ children }) => {
     // Reset reader scroll memory only when the surah actually changes
     useEffect(() => {
         scrollPositionsRef.current.reader = 0;
+        // A smooth scroll still on its way to a verse of the previous surah would carry on in this one, even when this
+        // one is about to be opened at a verse too
+        if (viewModeRef.current === 'reader' && jumpScrollTimersRef.current.size === 0) resetMainScroll();
     }, [activeSurah?.number]);
 
     // Opening a DIFFERENT playlist / collection always starts from the top
@@ -277,7 +312,17 @@ export const QuranDataProvider = ({ children }) => {
 
     // Independent scroll position memory per view (Reader / Search / Notes / Lists / Playlist)
     const viewModeRef = useRef(viewMode);
-    viewModeRef.current = viewMode;
+    // The view that stands at its place. None while one is being put back there: scroll events are then late news of the
+    // view that was left (Safari reports them up to half a second later)
+    const placedViewRef = useRef(null);
+    if (viewModeRef.current !== viewMode) {
+        // Last look at the view that is being left, while it is still on the screen: its own last event may still be on its way
+        const left = viewModeRef.current;
+        const main = document.getElementById('main-scroll');
+        if (main && placedViewRef.current === left) scrollPositionsRef.current[left] = main.scrollTop;
+        placedViewRef.current = null;
+        viewModeRef.current = viewMode;
+    }
     const lastNonSearchViewRef = useRef('reader');
     if (viewMode !== 'search') lastNonSearchViewRef.current = viewMode;
     useEffect(() => {
@@ -285,32 +330,66 @@ export const QuranDataProvider = ({ children }) => {
         if (!mainScroll) return;
 
         const savedScroll = scrollPositionsRef.current[viewMode] || 0;
+        const inReader = viewMode === 'reader';
+        // A jump belongs to the reader alone: on its account no other view may lose the place it was left at
+        const isJumping = () => inReader && !!(jumpTargetRef.current || jumpScrollTimersRef.current.size > 0);
+        const leftOnTheWayTo = inReader && openJumpRef.current?.interrupted ? openJumpRef.current : null;
+        if (leftOnTheWayTo) clearJumpScrollTimers();
         let cancelled = false;
         let timerId = null;
+        const placed = () => { placedViewRef.current = viewMode; };
         const stopRestore = () => { cancelled = true; clearTimeout(timerId); };
-        const userEvents = ['wheel', 'touchstart', 'pointerdown', 'keydown'];
+        let stopWaiting = () => {};
 
-        if (savedScroll > 0 && !jumpTargetRef.current && jumpScrollTimersRef.current.size === 0) {
-            userEvents.forEach(ev => mainScroll.addEventListener(ev, stopRestore, { passive: true }));
+        if (!isJumping()) {
+            stopWaiting = onFirstGesture(() => { stopRestore(); placed(); }, { anywhere: true });
             let attempts = 0;
+            // A smooth scroll of the view that was just left carries on in this one (Safari): then stay for a second
+            let holdsLeft = isGlideUnderWay() ? 10 : 0;
             const restoreScroll = () => {
-                if (cancelled || jumpTargetRef.current || jumpScrollTimersRef.current.size > 0) return;
-                scrollMainTo(savedScroll, { behavior: 'auto', guardMs: 450 });
-                if (Math.abs(mainScroll.scrollTop - savedScroll) <= 2) return;
+                if (cancelled) return;
+                if (isJumping()) { placed(); return; }
+                const el = leftOnTheWayTo && findVisibleAyahElement(leftOnTheWayTo.target.number);
+                if (el && leftOnTheWayTo.offset !== null) {
+                    placed();
+                    stopHoldRef.current = holdCard({ number: leftOnTheWayTo.target.number, offset: leftOnTheWayTo.offset }, findVisibleAyahElement);
+                    return;
+                }
+                if (el) {
+                    scrollToAyahElement(el, { behavior: 'auto' });
+                    markOpenedAyah(el);
+                    placed();
+                    return;
+                }
+                if (!leftOnTheWayTo) {
+                    scrollMainTo(savedScroll, { behavior: 'auto', guardMs: 450 });
+                    if (Math.abs(mainScroll.scrollTop - savedScroll) <= 2) {
+                        placed();
+                        const result = viewMode === 'search' ? resultToHoldRef.current : null;
+                        resultToHoldRef.current = null;
+                        if (result) stopHoldRef.current = holdCard(result, findVisibleAyahElement);
+                        else if (holdsLeft-- > 0) timerId = setTimeout(restoreScroll, 120);
+                        return;
+                    }
+                }
                 if (attempts++ < 40) timerId = setTimeout(restoreScroll, 40);
+                else placed();
             };
-            requestAnimationFrame(restoreScroll);
-        } else if (!jumpTargetRef.current && jumpScrollTimersRef.current.size === 0) {
-            scrollMainTo(0, { behavior: 'auto' });
+            if (savedScroll > 0 || leftOnTheWayTo) requestAnimationFrame(restoreScroll);
+            else restoreScroll();
+        } else {
+            placed();
         }
 
         const handleScroll = () => {
-            scrollPositionsRef.current[viewModeRef.current] = mainScroll.scrollTop;
+            if (placedViewRef.current === viewMode) scrollPositionsRef.current[viewMode] = mainScroll.scrollTop;
         };
         mainScroll.addEventListener('scroll', handleScroll, { passive: true });
         return () => {
+            if (inReader && openJumpRef.current) openJumpRef.current.interrupted = true;
+            stopHoldRef.current();
             stopRestore();
-            userEvents.forEach(ev => mainScroll.removeEventListener(ev, stopRestore));
+            stopWaiting();
             mainScroll.removeEventListener('scroll', handleScroll);
         };
     }, [viewMode]);
@@ -320,10 +399,34 @@ export const QuranDataProvider = ({ children }) => {
     const ayahsRef = useRef(ayahs);
     ayahsRef.current = ayahs;
 
+    // Search results left open in the history: key of their entry -> everything needed to show them again
+    const keptSearchesRef = useRef(new Map());
+    const underResultsRef = useRef(null); // what lies under results that were reached with Back
+    const resultToHoldRef = useRef(null); // the result that stood at the top of them
+    const searchStateRef = useRef(null);
+    searchStateRef.current = { searchQuery, currentSearchTerm, searchTerms, allSearchMatches, searchSurahFilter, searchSuggestions, detailedResults };
+    const keepSearchResults = () => {
+        const placeKey = history.state?.placeKey;
+        if (!placeKey || searchStateRef.current.allSearchMatches.length === 0) return false;
+        if (!window.__overlayRegistry?.leaveOpen?.(SEARCH_OVERLAY_ID)) return false;
+        const kept = keptSearchesRef.current;
+        kept.delete(placeKey);
+        kept.set(placeKey, {
+            ...searchStateRef.current,
+            detailsSig: lastSearchDetailsSigRef.current,
+            loadedOffset: searchLoadedOffsetRef.current,
+            scrollTop: document.getElementById('main-scroll')?.scrollTop || 0,
+            top: topCard()
+        });
+        if (kept.size > 5) kept.delete(kept.keys().next().value);
+        return true;
+    };
+
     const navigate = useCallback((view, extraState = {}) => {
-        const { skipHistory, ...cleanExtra } = extraState || {};
+        const { skipHistory, keepResults, ...cleanExtra } = extraState || {};
         const quranVisible = !document.getElementById('quran-root')?.classList.contains('hidden');
         if (quranVisible && !skipHistory) {
+            if (viewModeRef.current === 'reader') rememberReadingPlace(ayahsRef.current);
             const state = { quran: true, view, ...cleanExtra };
             const surahNum = cleanExtra.surahNumber || activeSurahRef.current?.number;
             let hash = '#quran';
@@ -334,9 +437,12 @@ export const QuranDataProvider = ({ children }) => {
             } else if (view === 'playlists_list' || view === 'playlist_view') {
                 hash = '#quran/playlists';
             }
-            // Leaving the search results: their own history entry is replaced, not stacked
             if (viewModeRef.current === 'search' && view !== 'search') {
-                window.__overlayRegistry?.consumeForNavigation?.(SEARCH_OVERLAY_ID);
+                // A verse opened from the results: they stay in the history and Back returns to them.
+                // Leaving them any other way replaces their entry
+                const kept = keepResults && view === 'reader' && keepSearchResults();
+                if (!kept) window.__overlayRegistry?.consumeForNavigation?.(SEARCH_OVERLAY_ID);
+                underResultsRef.current = null;
             }
             const here = history.state;
             const isSamePlace = !!here?.quran && !here.__overlayId && here.view === view && window.location.hash === hash;
@@ -385,6 +491,7 @@ export const QuranDataProvider = ({ children }) => {
         if (!surah) return;
         const surahNumber = Number(surah.number);
         if (resetJump) jumpTargetRef.current = null;
+        if (jumpTargetRef.current?.offset === undefined) keepPlaceRef.current = null;
 
         // Discard stale jump/autoplay instructions belonging to a different surah
         if (jumpTargetRef.current?.targetSurahNumber && Number(jumpTargetRef.current.targetSurahNumber) !== surahNumber) {
@@ -398,7 +505,7 @@ export const QuranDataProvider = ({ children }) => {
         const running = surahRequestRef.current;
         if (!background && running && !running.background && running.surahNumber === surahNumber && !running.controller.signal.aborted) {
             if (!preserveSearchQuery) setSearchQuery('');
-            if (!skipHistory) navigate('reader', { surahNumber, ayahNumber: jumpTargetRef.current?.ayahNumber });
+            if (!skipHistory) navigate('reader', { surahNumber, ayahNumber: jumpTargetRef.current?.ayahNumber, keepResults: !preserveSearchQuery });
             else setViewMode('reader');
             return;
         }
@@ -420,7 +527,7 @@ export const QuranDataProvider = ({ children }) => {
             const idx = ayahsRef.current.findIndex(a => a.numberInSurah === ayahNumber);
             const target = idx >= 0 ? ayahsRef.current[idx] : null;
             skipDisplayResetRef.current = !!target;
-            if (!skipHistory) navigate('reader', { surahNumber, ayahNumber: target ? ayahNumber : undefined });
+            if (!skipHistory) navigate('reader', { surahNumber, ayahNumber: target ? ayahNumber : undefined, keepResults: !preserveSearchQuery });
             else setViewMode('reader');
             if (target) {
                 setDisplayLimit(Math.max(idx + 10, 10));
@@ -435,10 +542,11 @@ export const QuranDataProvider = ({ children }) => {
             autoPlayAfterLoadRef.current = false;
             if (!background) {
                 if (!preserveSearchQuery) setSearchQuery('');
-                if (!skipHistory) navigate('reader', { surahNumber });
+                if (!skipHistory) navigate('reader', { surahNumber, keepResults: !preserveSearchQuery });
                 else setViewMode('reader');
+                openJumpRef.current = null;
                 scrollPositionsRef.current.reader = 0;
-                scrollMainTo(0, { behavior: 'auto' });
+                if (viewModeRef.current === 'reader') scrollMainTo(0, { behavior: 'auto' }); // else the list or note left now would lose its place
             }
             if (autoPlay) audioHooksRef.current.playAyah?.(ayahsRef.current[0], { automatic: autoPlay.automatic, isAdvance: true });
             return;
@@ -453,7 +561,7 @@ export const QuranDataProvider = ({ children }) => {
             setLoading(true);
             setLoadingText(`${getSurahNameTR(surahNumber)} suresi yükleniyor...`);
             setFetchError(null);
-            if (!skipHistory) navigate('reader', { surahNumber, ayahNumber: jumpTargetRef.current?.ayahNumber });
+            if (!skipHistory) navigate('reader', { surahNumber, ayahNumber: jumpTargetRef.current?.ayahNumber, keepResults: !preserveSearchQuery });
             else setViewMode('reader');
             if (!preserveSearchQuery) setSearchQuery('');
             setAllSearchMatches([]);
@@ -545,7 +653,7 @@ export const QuranDataProvider = ({ children }) => {
         const loadedSurahNum = Number(ayahs[0]?.surahNumber);
 
         if (jumpTargetRef.current) {
-            const { ayahNumber, shouldPlay, targetSurahNumber } = jumpTargetRef.current;
+            const { ayahNumber, shouldPlay, targetSurahNumber, offset } = jumpTargetRef.current;
             if (!targetSurahNumber || Number(targetSurahNumber) === loadedSurahNum) {
                 jumpTargetRef.current = null;
                 const target = ayahs.find(a => a.numberInSurah === ayahNumber);
@@ -553,7 +661,9 @@ export const QuranDataProvider = ({ children }) => {
                     const idx = ayahs.indexOf(target);
                     skipDisplayResetRef.current = true;
                     setDisplayLimit(Math.max(idx + 10, 10));
-                    scheduleJumpScroll(target, { shouldPlay, initialDelayMs: 220, retryDelayMs: 100 });
+                    scheduleJumpScroll(target, offset === undefined
+                        ? { shouldPlay, initialDelayMs: 220, retryDelayMs: 100 }
+                        : { initialDelayMs: 0, offset });
                     return;
                 }
             }
@@ -939,6 +1049,10 @@ export const QuranDataProvider = ({ children }) => {
         setLoadingText('');
         if (viewModeRef.current === 'search') {
             setViewMode(lastNonSearchViewRef.current || 'reader');
+            // Results that were reached with Back: under them lies what was open before the search
+            const under = underResultsRef.current;
+            underResultsRef.current = null;
+            if (under) window.dispatchQuranNavigation?.(under);
         }
     }, []);
 
@@ -1099,6 +1213,7 @@ export const QuranDataProvider = ({ children }) => {
         if (viewModeRef.current === 'search') {
             scrollMainTo(0, { behavior: 'auto' });
         }
+        if (viewModeRef.current === 'reader') rememberReadingPlace(ayahsRef.current);
         setSearching(true);
         setViewMode('search');
         setAllSearchMatches([]);
@@ -1260,16 +1375,53 @@ export const QuranDataProvider = ({ children }) => {
         return () => { active = false; };
     }, [rawMatches, viewMode, searchSurahFilter, sortType, fetchDetailsForMatches]);
 
+    const showKeptSearch = (kept, under) => {
+        searchRequestIdRef.current++;
+        loadingMoreSearchPromiseRef.current = null;
+        lastSearchDetailsSigRef.current = kept.detailsSig;
+        searchLoadedOffsetRef.current = kept.loadedOffset;
+        scrollPositionsRef.current.search = kept.scrollTop;
+        resultToHoldRef.current = kept.top;
+        underResultsRef.current = under;
+        setSearching(false);
+        setSearchQuery(kept.searchQuery);
+        setCurrentSearchTerm(kept.currentSearchTerm);
+        setSearchTerms(kept.searchTerms);
+        setAllSearchMatches(kept.allSearchMatches);
+        setSearchSurahFilterState(kept.searchSurahFilter);
+        setSearchSuggestions(kept.searchSuggestions);
+        setDetailedResults(kept.detailedResults);
+        setViewMode('search');
+    };
+
     // Global Navigation Handler (PopState, Hash Changes & Schedule <-> Quran Bridge)
     useEffect(() => {
         window.__getActiveQuranRoute = () => ({
             view: viewModeRef.current,
             surahNumber: activeSurahRef.current?.number || null
         });
-        window.dispatchQuranNavigation = (state) => {
-            if (!state) return;
-            const skipHistory = !!state.fromHistory;
-            if (state.surahNumber || state.ayahNumber) {
+        window.dispatchQuranNavigation = (asked) => {
+            if (!asked) return;
+            const skipHistory = !!asked.fromHistory;
+            const keptSearch = skipHistory && asked.__overlayId === SEARCH_OVERLAY_ID && keptSearchesRef.current.get(asked.placeKey);
+            if (keptSearch) {
+                showKeptSearch(keptSearch, { ...asked, __overlayId: undefined });
+                return;
+            }
+            // Back to a surah: it opens where it was left, not at its beginning
+            let state = asked;
+            const place = skipHistory && asked.view === 'reader' ? readingPlaceOf(asked) : null;
+            const isPlaceOfSurah = place && (!asked.surahNumber || Number(asked.surahNumber) === place.surahNumber);
+            if (isPlaceOfSurah) {
+                const ayahNumber = globalAyahToCoords(place.number)?.numberInSurah;
+                if (ayahNumber) {
+                    state = { ...asked, surahNumber: place.surahNumber, ayahNumber, offset: place.offset };
+                    keepPlaceRef.current = {};
+                }
+            }
+            // (Back from the lists or the notes to the surah that is still open does not interrupt the recitation)
+            const isStillOpen = isPlaceOfSurah && Number(activeSurah?.number) === place.surahNumber;
+            if ((state.surahNumber || state.ayahNumber) && !isStillOpen) {
                 audioHooksRef.current.stopForNavigation?.();
             }
             if (state.view) {
@@ -1296,7 +1448,7 @@ export const QuranDataProvider = ({ children }) => {
                         const s = surahs.find(x => x.number === targetSurahNum);
                         if (s) {
                             if (targetAyahNum) {
-                                jumpTargetRef.current = { targetSurahNumber: targetSurahNum, ayahNumber: targetAyahNum, shouldPlay: false };
+                                jumpTargetRef.current = { targetSurahNumber: targetSurahNum, ayahNumber: targetAyahNum, shouldPlay: false, offset: state.offset };
                             }
                             fetchSurah(s, { skipHistory });
                         } else if (!surahs.length) {
@@ -1304,7 +1456,7 @@ export const QuranDataProvider = ({ children }) => {
                         }
                     } else if (targetAyahNum && Number(ayahs[0]?.surahNumber) !== targetSurahNum) {
                         // That surah is still loading: only change which verse it will open at
-                        jumpTargetRef.current = { targetSurahNumber: targetSurahNum, ayahNumber: targetAyahNum, shouldPlay: false };
+                        jumpTargetRef.current = { targetSurahNumber: targetSurahNum, ayahNumber: targetAyahNum, shouldPlay: false, offset: state.offset };
                         if (!surahRequestRef.current) fetchSurah(activeSurah, { skipHistory });
                     } else if (targetAyahNum && ayahs.length > 0) {
                         const target = ayahs.find(a => a.numberInSurah === targetAyahNum);
@@ -1312,7 +1464,9 @@ export const QuranDataProvider = ({ children }) => {
                             const idx = ayahs.indexOf(target);
                             skipDisplayResetRef.current = true;
                             setDisplayLimit(Math.max(idx + 10, 10));
-                            scheduleJumpScroll(target, { shouldPlay: false, initialDelayMs: 80, retryDelayMs: 80, setActiveEvenIfPlaying: true });
+                            scheduleJumpScroll(target, state.offset === undefined
+                                ? { shouldPlay: false, initialDelayMs: 80, retryDelayMs: 80, setActiveEvenIfPlaying: true }
+                                : { initialDelayMs: 0, offset: state.offset });
                         }
                     } else {
                         scrollMainTo(0, { behavior: 'smooth' });
@@ -1395,7 +1549,7 @@ export const QuranDataProvider = ({ children }) => {
         displayLimit, setDisplayLimit, playlistLimit, setPlaylistLimit,
         jumpTargetRef, skipDisplayResetRef, autoPlayAfterLoadRef, nextSurahCacheRef, clearJumpScrollTimers,
         navigate, jumpToJuz, jumpToPage, currentMushafPage, goToNextPage, goToPrevPage,
-        scrollPositionsRef, expandedTafsirsRef, expandedNotesRef, cachedDiyanetRef,
+        scrollPositionsRef, keepPlaceRef, expandedTafsirsRef, expandedNotesRef, cachedDiyanetRef,
         audioHooksRef
     }), [
         surahs, sortedSurahs, ayahs, scriptTexts, loadingScript, wbwBySurah, loadWbwForSurah, viewMode, activeSurah, fetchSurah,

@@ -6,6 +6,8 @@
  * - Syncs browser `popstate` and `hashchange` with `window.dispatchQuranNavigation`
  */
 
+import { ensurePlaceKey } from './placeKey.js';
+
 let initialized = false;
 
 export const FOCUS_SEARCH_EVENT = 'quran_focus_search';
@@ -71,7 +73,11 @@ export function initQuranRouter() {
             }
             let pushedHistory = false;
             try {
-                history.pushState({ ...(history.state || {}), __overlayId: id }, '', window.location.href);
+                // Reached with Back, its entry is the one open now (see leaveOpen)
+                if (history.state?.__overlayId !== id) {
+                    ensurePlaceKey();
+                    history.pushState({ ...(history.state || {}), __overlayId: id }, '', window.location.href);
+                }
                 pushedHistory = true;
             } catch {}
             overlayStack.push({ id, closeFn, pushedHistory });
@@ -93,6 +99,14 @@ export function initQuranRouter() {
                     }
                 } catch {}
             }
+            return true;
+        },
+        /** Something is opened on top of it: its entry stays in the history, and Back returns to it. */
+        leaveOpen(id) {
+            const idx = overlayStack.findIndex(e => e.id === id);
+            if (idx === -1 || idx !== overlayStack.length - 1) return false;
+            if (!overlayStack[idx].pushedHistory || history.state?.__overlayId !== id) return false;
+            overlayStack.splice(idx, 1);
             return true;
         },
         consumeForNavigation(id) {
@@ -139,23 +153,21 @@ export function initQuranRouter() {
         window.__pendingQuranRoute = initialRoute;
     }
 
-    let _popstateJustFired = false;
+    // Every change of the address is reported twice: first "popstate", then "hashchange", on a slow phone long after it.
+    // The second one is only for an address that the first has not dealt with
+    let handledHash = null;
     window.addEventListener('popstate', (event) => {
+        handledHash = window.location.hash;
         if (window.__overlayRegistry?.consumePopstate()) {
             return;
         }
-
-        _popstateJustFired = true;
-        setTimeout(() => { _popstateJustFired = false; }, 50);
 
         const state = event.state;
         const route = parseQuranHash();
 
         if ((state && state.quran) || route) {
             if (window.dispatchQuranNavigation) {
-                const target = (state && state.quran)
-                    ? { ...state, ...(route || {}), fromHistory: true }
-                    : { quran: true, ...route, fromHistory: true };
+                const target = { ...state, quran: true, ...route, fromHistory: true };
                 // The address is the same for "all lists" and "one open list"; only the saved state knows which
                 if (state?.quran && state.view === 'playlist_view' && route?.view === 'playlists_list') {
                     target.view = 'playlist_view';
@@ -164,12 +176,12 @@ export function initQuranRouter() {
                 if (route?.focusSearch) window.dispatchEvent(new Event(FOCUS_SEARCH_EVENT));
             }
         } else {
-            window.dispatchQuranNavigation?.({ quran: true, view: 'reader', fromHistory: true });
+            window.dispatchQuranNavigation?.({ ...state, quran: true, view: 'reader', fromHistory: true });
         }
     });
 
     window.addEventListener('hashchange', () => {
-        if (_popstateJustFired) return;
+        if (window.location.hash === handledHash) return;
         const route = parseQuranHash();
         window.dispatchQuranNavigation?.({
             quran: true,

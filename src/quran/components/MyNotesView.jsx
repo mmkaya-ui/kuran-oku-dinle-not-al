@@ -15,6 +15,8 @@ import {
 import AyahCard from './AyahCard.jsx';
 import HighlightText from './HighlightText.jsx';
 
+const NOTES_HOME_EVENT = 'quran_notes_home'; // sent by the Notlarım tab (QuranApp)
+
 const NOTE_PLACEHOLDERS = [
     'Notlarında ara... (Örn: şüphesiz)',
     'Sure/ayet ile ara... (Örn: Bakara 183)',
@@ -34,6 +36,13 @@ const MyNotesView = ({ isActive = true }) => {
     const [noteSearchQuery, setNoteSearchQuery] = useState('');
     const [activeTag, setActiveTag] = useState(null);
     const mountedRef = useRef(true);
+
+    // "Notlarım" pressed while already here: back to all notes, as "Listelerim" goes back to all lists
+    useEffect(() => {
+        const showAll = () => { setNoteSearchQuery(''); setActiveTag(null); };
+        window.addEventListener(NOTES_HOME_EVENT, showAll);
+        return () => window.removeEventListener(NOTES_HOME_EVENT, showAll);
+    }, []);
 
     const notes = useMemo(() => {
         const list = [];
@@ -309,6 +318,7 @@ const MyNotesView = ({ isActive = true }) => {
                 <div className="relative">
                     <input
                         type="text"
+                        data-search-box=""
                         aria-label="Notlarda ara"
                         placeholder={NOTE_PLACEHOLDERS[notePlaceholderIdx]}
                         value={noteSearchQuery}

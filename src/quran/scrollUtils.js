@@ -9,6 +9,8 @@ let programmaticScrollUntil = 0;
 let userManualScrollUntil = 0;
 let mobileHeaderHandler = null;
 let lastWordScrollAt = 0;
+let jumpLanding = null;
+let glide = null; // the smooth scroll of the app itself that is under way: { top, distance, until }
 
 export function isMobileViewport() {
     return typeof window !== 'undefined' && window.innerWidth < 768;
@@ -20,6 +22,7 @@ export function markProgrammaticScroll(ms = 650) {
 
 export function clearProgrammaticScroll() {
     programmaticScrollUntil = 0;
+    glide = null;
 }
 
 export function isProgrammaticScrollActive() {
@@ -36,6 +39,37 @@ export function isUserManualScrollRecent() {
 
 export function clearUserManualScroll() {
     userManualScrollUntil = 0;
+}
+
+/**
+ * The place an instant jump of the app itself ended at, told once. An iPhone busy drawing a long surah reports such a
+ * jump only after more than half a second, when the time guard is over; the place still shows that nobody scrolled.
+ */
+export function takeJumpLanding() {
+    const landing = jumpLanding;
+    jumpLanding = null;
+    return landing && Date.now() < landing.until ? landing.top : null;
+}
+
+/**
+ * Is the page on its way to where the app itself is smoothly scrolling it? On a slow phone that takes far longer than
+ * the time guard allows for. Over once it is there, or moves away from there (somebody else scrolls).
+ */
+export function isGliding(y) {
+    if (!glide) return false;
+    const distance = Math.abs(y - glide.top);
+    if (Date.now() > glide.until || distance > glide.distance + 4) {
+        glide = null;
+        return false;
+    }
+    glide.distance = distance;
+    if (distance <= 2) glide = null;
+    return true;
+}
+
+export function isGlideUnderWay() {
+    const main = document.getElementById('main-scroll');
+    return !!(glide && main && Date.now() <= glide.until && Math.abs(main.scrollTop - glide.top) > 2);
 }
 
 export function registerMobileHeaderHandler(fn) {
@@ -221,11 +255,39 @@ export function scrollMainTo(top, { behavior = 'auto', guardMs } = {}) {
     if (!mainScroll) return false;
     const clampedTarget = Math.max(0, Number(top) || 0);
     if (Math.abs((mainScroll.scrollTop || 0) - clampedTarget) <= 2) {
-        return false;
+        if (behavior === 'smooth' || !isGlideUnderWay()) return false;
+        // Already there, but only because a smooth scroll has not drawn its first picture yet: a small step ends it
+        mainScroll.scrollTo({ top: clampedTarget > 0 ? clampedTarget - 1 : 1, behavior: 'auto' });
     }
     markProgrammaticScroll(guardMs ?? (behavior === 'smooth' ? 500 : 350));
-    mainScroll.scrollTo({ top: clampedTarget, behavior });
+    scrollContainer(mainScroll, clampedTarget, behavior);
     return true;
+}
+
+/** To the top at once, ending a smooth scroll that is still on its way to a verse of what was shown before. */
+export function resetMainScroll() {
+    const mainScroll = document.getElementById('main-scroll');
+    if (mainScroll) scrollContainer(mainScroll, 0, 'auto');
+}
+
+/** Scrolls and notes where to, so that the scroll events that follow are not taken for the reader's own scrolling. */
+function scrollContainer(container, top, behavior) {
+    const goal = Math.max(0, Math.min(top, container.scrollHeight - container.clientHeight));
+    const smooth = behavior === 'smooth';
+    glide = smooth ? { top: goal, distance: Math.abs(container.scrollTop - goal), until: Date.now() + 5000 } : null;
+    container.scrollTo({ top, behavior });
+    jumpLanding = smooth ? null : { top: container.scrollTop || 0, until: Date.now() + 5000 };
+}
+
+let openedAyahTimer = null;
+
+/** Frames the verse that was just opened for two seconds. An attribute, because React puts its own class list back. */
+export function markOpenedAyah(el) {
+    if (!el) return;
+    clearTimeout(openedAyahTimer);
+    document.querySelectorAll('[data-just-opened]').forEach(old => old.removeAttribute('data-just-opened'));
+    el.setAttribute('data-just-opened', '');
+    openedAyahTimer = setTimeout(() => el.removeAttribute('data-just-opened'), 2200);
 }
 
 export function scrollToAyahElement(el, { behavior = 'smooth', isAutoFollow = false, preferTop } = {}) {
@@ -283,7 +345,7 @@ export function scrollToAyahElement(el, { behavior = 'smooth', isAutoFollow = fa
 
     const guardMs = Math.min(1800, Math.max(950, 700 + Math.round(scrollDelta * 0.4)));
     markProgrammaticScroll(guardMs);
-    container.scrollTo({ top: targetTop, behavior });
+    scrollContainer(container, targetTop, behavior);
     return targetTop;
 }
 
@@ -377,6 +439,6 @@ export function scrollActiveWordIntoView(wordEl, { behavior = 'smooth' } = {}) {
     lastWordScrollAt = now;
     const guardMs = Math.min(2000, Math.max(900, 700 + Math.round(scrollDelta * 0.4)));
     markProgrammaticScroll(guardMs);
-    container.scrollTo({ top: targetTop, behavior });
+    scrollContainer(container, targetTop, behavior);
     return true;
 }
