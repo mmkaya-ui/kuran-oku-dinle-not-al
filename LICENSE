@@ -4,33 +4,70 @@ Copyright (c) 2025–2026 Mert Mercankaya (mmkaya-ui)
 All rights reserved.
 
 This software, source code, architecture, UI/UX design, documentation, and
-accompanying assets (collectively, the "Software") are the exclusive proprietary
-and confidential property of Mert Mercankaya (mmkaya-ui).
+accompanying assets of "Kuran Talebesi", including the websites
+kurantalebesi.org and kurantalebesi.com and the installable web app
+(collectively, the "Software"), are the exclusive proprietary property of
+Mert Mercankaya (mmkaya-ui). This license covers the current version and all
+later versions.
 
 1. NO LICENSE GRANTED
-No license, express or implied, is granted under this repository to copy,
-modify, merge, publish, distribute, sublicense, sell, rent, lease, host, or
-create derivative works from any part of the Software without the prior explicit
-written permission of the copyright holder.
+Except as expressly stated in Section 2, no license, express or implied, is
+granted to copy, modify, merge, publish, distribute, sublicense, sell, rent,
+lease, host, or create derivative works from any part of the Software without
+the prior explicit written permission of the copyright holder.
 
-2. RESTRICTIONS
-Without prior written authorization from the copyright holder, you may NOT:
+2. PERMITTED USE
+You may, free of charge:
+  (a) Use the website and the app for personal purposes and install the app on
+      your own devices;
+  (b) Share links to the website, and share the verse cards, images and texts
+      that the app prepares for sharing, provided that nothing is charged for
+      them, that the verses and translations are not altered, and that the app
+      is not presented as your own work.
+This permission does not extend to the source code, and it ends automatically
+if the terms of this license are breached.
+
+3. RESTRICTIONS
+Except as permitted in Section 2, without prior written authorization from the
+copyright holder, you may NOT:
   (a) Copy, reproduce, or redistribute the Software in whole or in part;
   (b) Modify, adapt, translate, or create derivative works based on the Software;
   (c) Use the Software for any commercial, public, or organizational deployment;
   (d) Remove, obscure, or alter any copyright or proprietary notices.
 
-3. THIRD-PARTY CONTENT & APIS
-Quranic text, audio recitations, translations, and tafsir content accessed at
-runtime remain subject to the respective terms of their originating providers
-(AlQuran Cloud, Quran.com / QuranicAudio, Açık Kur'an, and Diyanet İşleri
-Başkanlığı). Third-party open-source packages listed in package.json remain
-governed by their own respective licenses.
+4. THIRD-PARTY CONTENT & APIS
+No rights are claimed in the text of the Qur'an, in supplications, or in dhikr.
+The Arabic text comes from the Tanzil Project (tanzil.net, CC BY 3.0) and is
+used unchanged. Translations, tafsir, audio recitations, word timings and word
+meanings belong to their authors and providers and remain subject to their
+respective terms (AlQuran Cloud, Quran.com / Quran Foundation, QuranicAudio,
+QUL / Tarteel, and Diyanet İşleri Başkanlığı); Section 2 grants no rights in
+them.
+Fonts, icons and the open-source packages listed in package.json remain
+governed by their own respective licenses (for the fonts, see
+public/fonts/LISANS.txt).
 
-4. NO WARRANTY
+5. NO WARRANTY
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT.
+FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. To the extent permitted
+by applicable law, the copyright holder is not liable for damages arising from
+the use of the Software.
 
 For licensing inquiries or written permission, contact the repository owner via
 https://github.com/mmkaya-ui.
+
+------------------------------------------------------------------------------
+
+TÜRKÇE ÖZET (bilgi içindir; İngilizce metin esastır)
+
+- Tüm hakları Mert Mercankaya'ya (mmkaya-ui) aittir.
+- Siteyi ve uygulamayı kişisel olarak ücretsiz kullanabilir, kendi cihazlarınıza
+  kurabilirsiniz.
+- Site bağlantısını ve uygulamanın hazırladığı ayet kartlarını, resimleri ve
+  metinleri; ücret almadan, ayetleri ve mealleri değiştirmeden ve uygulamayı
+  kendi eseriniz gibi göstermeden başkalarıyla paylaşabilirsiniz.
+- Kaynak kodu kopyalamak, değiştirmek, dağıtmak veya başka bir üründe kullanmak
+  yazılı izin gerektirir.
+- Kur'an-ı Kerim'in metni, dualar ve zikirler üzerinde hiçbir hak iddia edilmez.
+- Mealler, tefsir ve ses kayıtları kendi sahiplerine aittir.
