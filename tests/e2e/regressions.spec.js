@@ -425,6 +425,13 @@ test.describe('Düzeltilen hataların kalıcı testleri', () => {
         await pullUntilHeaderIs(true, 60); // a real scroll still puts it away
     });
 
+    test('"imran 193" yazınca Âl-i İmrân 193 açılır', async ({ page }) => {
+        await open(page, '/#quran/2');
+        await searchBox(page).fill('imran 193');
+        await expect(title(page)).toContainText('Âl-i İmrân');
+        await expect(card(page, 3, 193)).toBeInViewport({ timeout: 15000 });
+    });
+
     test.describe('kalınan yer', () => {
         // Forty verses in a list and twenty-five notes: long enough to be somewhere in the middle
         const seed = (page) => page.addInitScript(() => {

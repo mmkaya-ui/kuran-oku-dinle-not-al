@@ -13,6 +13,7 @@ import {
     setBoundedMapEntry,
     sortMatches
 } from '../../src/quran/constants.js';
+import { SURAH_NAMES_TR } from '../../src/lib/surahParser.js';
 import { splitVerseIntoWords } from '../../src/quran/tajweedParser.js';
 import { computeStreak } from '../../src/quran/readingStats.js';
 import { validateBackupPayload } from '../../src/quran/fullBackup.js';
@@ -153,5 +154,40 @@ describe('quran/constants — reciters, juz, helpers', () => {
         expect(shouldReloadOnControllerChange(true, false)).toBe(true);
         expect(shouldReloadOnControllerChange(false, true)).toBe(true);
         expect(shouldReloadOnControllerChange(true, true)).toBe(true);
+    });
+});
+
+describe('surah names the way people type them', () => {
+    const goesTo = (query) => {
+        const found = analyzeQuranQuery(query);
+        return found.type === 'surah_ayah' ? [found.surahId, found.ayahNum] : found.type;
+    };
+
+    it('finds Âl-i İmrân by "imran" alone, with or without circumflexes', () => {
+        for (const name of ['imran', 'İmran', 'İMRAN', 'imrân', 'al imran', 'ali imran', 'Âl-i İmrân', 'ali umran', 'imran suresi']) {
+            expect(goesTo(`${name} 193`), name).toEqual([3, 193]);
+        }
+    });
+
+    it('knows common spellings and the Arabic article', () => {
+        const typed = {
+            elham: 1, bakare: 2, 'el bakara': 2, 'el-Bakara': 2, 'en nisa': 4, 'tövbe': 9, 'el kehf': 18, kehif: 18,
+            feth: 48, 'er rahman': 55, 'er-Rahmân': 55, 'haşir': 59, 'eş şems': 91, 'ed duha': 93, 'et tin': 95, 'nasır': 110, 'en nas': 114
+        };
+        for (const [name, surah] of Object.entries(typed)) expect(goesTo(`${name} 3`), name).toEqual([surah, 3]);
+    });
+
+    it('still finds every surah by its own name', () => {
+        SURAH_NAMES_TR.forEach((name, i) => {
+            for (const typed of [name, name.toLocaleLowerCase('tr'), name.toLocaleUpperCase('tr')]) {
+                expect(goesTo(`${typed} 1`), typed).toEqual([i + 1, 1]);
+            }
+        });
+    });
+
+    it('leaves ordinary words to the search', () => {
+        for (const words of ['sabır', 'imran ailesi', 'tövbe eden', 'elçi', 'namaz 5', 'anne baba', 'adalet', 'ensar 4']) {
+            expect(goesTo(words), words).toBe('search');
+        }
     });
 });

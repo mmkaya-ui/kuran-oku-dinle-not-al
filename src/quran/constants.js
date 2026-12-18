@@ -360,6 +360,10 @@ export const findSurahID = (q, { allowPrefix = false } = {}) => {
     const compactQ = nQ.replace(/\s+/g, '');
     if (EXACT_SURAH_INDEX.has(compactQ)) return EXACT_SURAH_INDEX.get(compactQ);
 
+    // With the Arabic article: "el-Bakara", "en nisa", "er-Rahmân", "eş-Şems", "al imran"
+    const withoutArticle = compactQ.replace(/^[ea][ldnrstz](?=.{3})/, '');
+    if (withoutArticle !== compactQ && EXACT_SURAH_INDEX.has(withoutArticle)) return EXACT_SURAH_INDEX.get(withoutArticle);
+
     if (allowPrefix && compactQ.length >= 3) {
         let bestID = null;
         let bestLen = Infinity;
